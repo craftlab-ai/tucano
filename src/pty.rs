@@ -560,22 +560,27 @@ mod tests {
     #[test]
     fn consumes_extended_sgr_256_and_truecolor_without_leaking_subargs() {
         let mut buf = TerminalBuffer::new();
-        buf.feed(b"\x1b[38;5;31mTexto256\x1b[0m ");
-        buf.feed(b"\x1b[38;2;0;1;32mTrueColor\x1b[0m ");
+        buf.feed(b"\x1b[38;5;31mTexto256\x1b[0m\n");
+        buf.feed(b"\x1b[38;2;0;1;32mTrueColor\x1b[0m\n");
+        buf.feed(b"\x1b[38:2::0:1:32mColonTrueColor\x1b[0m\n");
         buf.feed(b"\x1b[48;2;1;31;0;34mBgPlusBlue\x1b[0m");
         let lines = buf.visible_lines();
-        let spans = &lines[0].spans;
 
-        assert_eq!(spans[0].text, "Texto256");
-        assert_eq!(spans[0].style.fg, AnsiColor::Default);
-        assert!(!spans[0].style.bold);
+        assert_eq!(lines[0].spans.len(), 1);
+        assert_eq!(lines[0].spans[0].text, "Texto256");
+        assert_eq!(lines[0].spans[0].style, AnsiStyle::default());
 
-        assert_eq!(spans[2].text, "TrueColor");
-        assert_eq!(spans[2].style.fg, AnsiColor::Default);
-        assert!(!spans[2].style.bold);
+        assert_eq!(lines[1].spans.len(), 1);
+        assert_eq!(lines[1].spans[0].text, "TrueColor");
+        assert_eq!(lines[1].spans[0].style, AnsiStyle::default());
 
-        assert_eq!(spans[4].text, "BgPlusBlue");
-        assert_eq!(spans[4].style.fg, AnsiColor::Blue);
-        assert!(!spans[4].style.bold);
+        assert_eq!(lines[2].spans.len(), 1);
+        assert_eq!(lines[2].spans[0].text, "ColonTrueColor");
+        assert_eq!(lines[2].spans[0].style, AnsiStyle::default());
+
+        assert_eq!(lines[3].spans.len(), 1);
+        assert_eq!(lines[3].spans[0].text, "BgPlusBlue");
+        assert_eq!(lines[3].spans[0].style.fg, AnsiColor::Blue);
+        assert!(!lines[3].spans[0].style.bold);
     }
 }

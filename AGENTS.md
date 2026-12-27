@@ -19,6 +19,12 @@ IDE/App agêntico 100% Rust (`iced 0.13` + `tokio`), inspirado no layout do Goog
   - Ler `STATUS.md` e `BUGS.md` **antes** de alterar código.
   - A cada alteração ou correção relevante, atualizar `STATUS.md` (entregas/decisões) e `BUGS.md` (bugs abertos, bugs corrigidos com causa raiz ou novas armadilhas técnicas).
 
+## Boas Práticas de Alterações e Melhorias
+- **Incrementos pequenos:** resolver 1 objetivo por vez (ideal: 1–3 arquivos / até ~150 linhas; acima de 5 arquivos ou ~300 linhas líquidas, fatiar em etapas que mantenham o projeto compilando).
+- **Zero mistura de escopo:** não combinar refatoração estrutural com nova funcionalidade ou correção de bug no mesmo passo; preservar código adjacente estável.
+- **Validação por etapa:** validar rapidamente (`cargo check` ou `cargo test` focado) após cada fatia e executar `powershell -ExecutionPolicy Bypass -File scripts/verify.ps1` antes de concluir.
+- **Compatibilidade e segurança:** preservar retrocompatibilidade de `state.json` (`src/storage.rs`), evitar novas crates sem justificativa clara e avisar antes de mudanças destrutivas.
+
 ## Comandos de Verificação
 - Verificação completa (obrigatório antes de concluir): `powershell -ExecutionPolicy Bypass -File scripts/verify.ps1`
 - Testes unitários: `cargo test`

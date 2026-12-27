@@ -24,4 +24,5 @@
 - **2026-12-26:** Substituídos todos os glifos Unicode exóticos por SVGs em `src/ui/icons.rs` após captura de tela revelar caixas `□` na fonte padrão do Windows.
 - **2026-12-26:** Migrado de `agy -p` bloqueante para `agy acp --stdio` (JSON-RPC 2.0) com streaming ao vivo e permissões interativas.
 - **2026-12-26:** Na v0.7, Git worktrees ficam fora do repositório principal (`%LOCALAPPDATA%\Tucano\worktrees\...`) para não poluir `git status` nem duplicar buscas; framing LSP e parser ANSI SGR foram implementados em Rust puro sem crates pesados; LSP sobe sob demanda apenas quando arquivos suportados são abertos no editor.
+- **2026-12-26:** Definidas regras objetivas de alterações incrementais (1–3 arquivos / ~150 linhas ideal; divisão obrigatória acima de 5 arquivos ou ~300 linhas) no AGENTS.md do projeto e no plugin global alteracoes-incrementais.
 - **2026-12-26:** Separado `BUGS.md` (bugs, causas raiz e armadilhas técnicas) de `STATUS.md` (entregas e decisões) com leitura/atualização obrigatórias em `AGENTS.md`, e isolado repositório Git próprio na raiz de `Tucano` (com `.gitignore` para `target/`, `debug.log`, `node_modules/` e `dist/`).
