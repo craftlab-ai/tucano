@@ -1,0 +1,27 @@
+# STATUS — Tucano
+
+## Feito
+- **v0.1:** Primeiro protótipo em `iced 0.13` com layout inicial.
+- **v0.2:** Redesign completo baseado nas referências públicas do Google Antigravity (`antigravity.google`), remoção de dados falsos, ícones vetoriais SVG em `src/ui/icons.rs`, explorador real de arquivos, `git diff HEAD` assíncrono, terminal PowerShell assíncrono e overlay Visão Geral.
+- **v0.3:** Integração oficial da assinatura Google Antigravity via `agy` CLI concluída (`src/agy.rs`, seletor de modelos + nível de esforço, barra de cota `agy usage`, login/logout Google e turnos reais via `stream-json`).
+- **v0.4:** Migrado para cliente **ACP persistente** (`agy acp --stdio` em `src/acp.rs`, arquitetura equivalente ao Orca): streaming em tempo real via `iced::Subscription`, modo padrão `Auto` (4 modos oficiais), botão **Parar** (`session/cancel`), card interativo de permissões/perguntas (`session/request_permission`), renderizador Markdown com links `file:///` clicáveis (`src/ui/markdown.rs`), tier + janela de contexto na barra inferior e botão `Abrir no navegador` para `.html`.
+- **v0.5:** Persistência local em JSON via `src/storage.rs` (`%APPDATA%\Tucano\state.json`, salvamento atômico com fallback Windows), restauração automática de projetos/conversas/preferências e IDs sem colisão; Fork de conversas (`session/fork` + clonagem local); retomada via `session/load` com fallback para `session/new` e reconexão automática ACP com aviso na barra de status.
+- **v0.6:** Editor de código multi-abas com syntax highlighting (`src/ui/editor.rs` + `iced` feature `highlighter`: `Base16Ocean`/`InspiredGitHub`), aba `Editor` no painel lateral, indicador de alteração não salva, posição `Ln/Col`, `Salvar (Ctrl+S)`, `Enviar seleção` ao compositor e `Navegador` para `.html`. Árvore de arquivos recursiva expansível + busca de texto inline no projeto (`Ctrl+Shift+F`) + Quick Open flutuante (`Ctrl+P`) via `src/search.rs`, além de atalhos globais (`Ctrl+N`, `Ctrl+B`, `Escape`).
+- **v0.7 (Trilhas A, B e C completas):**
+  - **Trilha A:** `PromptPayload` multimodal em `src/acp.rs` com `promptCapabilities` (`image` + `embeddedContext`); compositor rico em `src/ui/chat.rs` com popups `@menções` (`@diff`, `@erros`, arquivos) e `/` comandos (`/clear`, `/review`, `/diff`, `/run`, `/worktree`, `/plan`, `/fix-errors`), anexo de imagem (`.png`/`.jpg`/`.jpeg`) e colar da área de transferência (`Ctrl+Shift+V` via `arboard` + `image` + `base64`); revisão acionável no diff (`Stage`, `Unstage`, `Descartar` com confirmação inline, `Commit`, comentários inline por linha e `Enviar comentários (N)`).
+  - **Trilha B:** Gerenciador de Git worktrees (`src/worktree.rs`, diretório externo em `%LOCALAPPDATA%\Tucano\worktrees\...`), pool multi-worker ACP (`MAIN_WORKER` + `wt-<conv_id>` com fila pré-init), `ConvRuntime` por conversa em `src/state.rs` permitindo turnos paralelos reais, botões `+ Worktree` na sidebar e `Mesclar`/`Limpar` na topbar, e persistência retrocompatível `state.json` v2 em `src/storage.rs`.
+  - **Trilha C:** Terminal ConPTY interativo real (`src/pty.rs` + `portable-pty`) com parser ANSI SGR em Rust puro, `Ctrl+C`, `Reiniciar` e `Limpar` isolados por `cwd`; Quick Open (`Ctrl+P`) expandido (`860px`) com navegação por teclado e preview lateral com syntax highlighting; cliente LSP assíncrono (`src/lsp.rs`) com framing `Content-Length`, painel **Problemas** no editor, botão `Corrigir` com envio de diagnóstico + trecho ao agente e toggle/status em Configurações.
+  - **Novos ícones SVG:** `Image`, `GitBranch`, `GitMerge`, `Trash`, `MessageSquare`, `AlertTriangle`, `Send`, `CheckSquare` em `src/ui/icons.rs`.
+  - **Testes:** 24 testes unitários cobrindo ACP multimodal/fork/load, storage v2 + legado v0.6, worktrees, parser ANSI SGR, framing LSP + URI Windows + diagnósticos e formatação de comentários de diff.
+- **Harness (Marlon Harness Forge):** `AGENTS.md`, `PRD.md`, `STATUS.md` e guardrail mecânico `scripts/verify.ps1`.
+- **Governança de memória e Git:** criado `BUGS.md` (bugs conhecidos, corrigidos/causa raiz e armadilhas técnicas), reforçada regra obrigatória de leitura/atualização em `AGENTS.md` e inicializado repositório Git isolado em `Tucano` com `.gitignore`.
+
+## Em Andamento / Próximos Passos
+- [ ] **v0.8 (Candidato):** Suporte multi-provedor CLI BYOS (adaptadores para Claude Code / Codex / Gemini CLI) e tarefas agendadas (cron).
+
+## Decisões Tomadas
+- **2026-12-26:** Adotado `iced 0.13.1` 100% Rust para janela nativa no Windows x64 com compilação previsível.
+- **2026-12-26:** Substituídos todos os glifos Unicode exóticos por SVGs em `src/ui/icons.rs` após captura de tela revelar caixas `□` na fonte padrão do Windows.
+- **2026-12-26:** Migrado de `agy -p` bloqueante para `agy acp --stdio` (JSON-RPC 2.0) com streaming ao vivo e permissões interativas.
+- **2026-12-26:** Na v0.7, Git worktrees ficam fora do repositório principal (`%LOCALAPPDATA%\Tucano\worktrees\...`) para não poluir `git status` nem duplicar buscas; framing LSP e parser ANSI SGR foram implementados em Rust puro sem crates pesados; LSP sobe sob demanda apenas quando arquivos suportados são abertos no editor.
+- **2026-12-26:** Separado `BUGS.md` (bugs, causas raiz e armadilhas técnicas) de `STATUS.md` (entregas e decisões) com leitura/atualização obrigatórias em `AGENTS.md`, e isolado repositório Git próprio na raiz de `Tucano` (com `.gitignore` para `target/`, `debug.log`, `node_modules/` e `dist/`).

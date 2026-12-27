@@ -1,0 +1,424 @@
+//! Local JSON persistence for Tucano state using pure `serde_json` (no derive dependency).
+
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use serde_json::{json, Value};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersistedMessage {
+    pub role: String,
+    pub mode: String,
+    pub text: String,
+    pub created: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersistedConversation {
+    pub id: usize,
+    pub project_id: usize,
+    pub agy_conversation_id: Option<String>,
+    pub worktree_path: Option<String>,
+    pub worktree_branch: Option<String>,
+    pub title: String,
+    pub created: String,
+    pub messages: Vec<PersistedMessage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersistedProject {
+    pub id: usize,
+    pub name: String,
+    pub path: String,
+    pub expanded: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersistedState {
+    pub version: u32,
+    pub theme_mode: String,
+    pub mode: String,
+    pub selected_family_name: Option<String>,
+    pub selected_effort: Option<String>,
+    pub lsp_enabled: bool,
+    pub projects: Vec<PersistedProject>,
+    pub active_project_id: usize,
+    pub conversations: Vec<PersistedConversation>,
+    pub active_conversation_id: usize,
+}
+
+pub fn default_state_path() -> PathBuf {
+    if let Some(appdata) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+        return PathBuf::from(appdata).join("Tucano").join("state.json");
+    }
+    if let Some(home) = std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
+        return PathBuf::from(home).join(".tucano").join("state.json");
+    }
+    PathBuf::from("state.json")
+}
+
+pub fn save_state_to(path: &Path, state: &PersistedState) -> Result<(), String> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Falha ao criar diretório de estado '{}': {}", parent.display(), e))?;
+    }
+
+    let payload = serde_json::to_string_pretty(&state_to_json(state))
+        .map_err(|e| format!("Falha ao serializar estado: {}", e))?;
+    let bytes = payload.as_bytes();
+
+    let mut tmp_os = path.as_os_str().to_os_string();
+    tmp_os.push(".tmp");
+    let tmp_path = PathBuf::from(tmp_os);
+
+    {
+        let mut file = File::create(&tmp_path).map_err(|e| {
+            format!("Falha ao criar arquivo temporário '{}': {}", tmp_path.display(), e)
+        })?;
+        if let Err(e) = file.write_all(bytes).and_then(|()| file.flush()) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!(
+                "Falha ao gravar arquivo temporário '{}': {}",
+                tmp_path.display(),
+                e
+            ));
+        }
+        let _ = file.sync_all();
+    }
+
+    if fs::rename(&tmp_path, path).is_ok() {
+        return Ok(());
+    }
+
+    // Windows atomic replace fallback: remove existing target only if rename failed.
+    if path.exists() {
+        let _ = fs::remove_file(path);
+        if fs::rename(&tmp_path, path).is_ok() {
+            return Ok(());
+        }
+    }
+
+    let write_res = fs::write(path, bytes)
+        .map_err(|e| format!("Falha ao gravar estado em '{}': {}", path.display(), e));
+    let _ = fs::remove_file(&tmp_path);
+    write_res
+}
+
+pub fn load_state_from(path: &Path) -> Result<PersistedState, String> {
+    let raw = fs::read_to_string(path)
+        .map_err(|e| format!("Falha ao ler estado de '{}': {}", path.display(), e))?;
+    let value: Value = serde_json::from_str(&raw)
+        .map_err(|e| format!("JSON de estado inválido em '{}': {}", path.display(), e))?;
+    state_from_json(&value)
+}
+
+fn state_to_json(state: &PersistedState) -> Value {
+    let projects: Vec<Value> = state
+        .projects
+        .iter()
+        .map(|p| {
+            json!({
+                "id": p.id,
+                "name": p.name,
+                "path": p.path,
+                "expanded": p.expanded,
+            })
+        })
+        .collect();
+
+    let conversations: Vec<Value> = state
+        .conversations
+        .iter()
+        .map(|c| {
+            let messages: Vec<Value> = c
+                .messages
+                .iter()
+                .map(|m| {
+                    json!({
+                        "role": m.role,
+                        "mode": m.mode,
+                        "text": m.text,
+                        "created": m.created,
+                    })
+                })
+                .collect();
+            json!({
+                "id": c.id,
+                "project_id": c.project_id,
+                "agy_conversation_id": c.agy_conversation_id,
+                "worktree_path": c.worktree_path,
+                "worktree_branch": c.worktree_branch,
+                "title": c.title,
+                "created": c.created,
+                "messages": messages,
+            })
+        })
+        .collect();
+
+    json!({
+        "version": state.version,
+        "theme_mode": state.theme_mode,
+        "mode": state.mode,
+        "selected_family_name": state.selected_family_name,
+        "selected_effort": state.selected_effort,
+        "lsp_enabled": state.lsp_enabled,
+        "projects": projects,
+        "active_project_id": state.active_project_id,
+        "conversations": conversations,
+        "active_conversation_id": state.active_conversation_id,
+    })
+}
+
+fn state_from_json(value: &Value) -> Result<PersistedState, String> {
+    let obj = value
+        .as_object()
+        .ok_or_else(|| "Raiz do estado deve ser um objeto JSON.".to_string())?;
+
+    let version_u64 = req_u64(obj, "version")?;
+    let version = u32::try_from(version_u64)
+        .map_err(|_| format!("Campo 'version' fora do intervalo u32: {}", version_u64))?;
+
+    let theme_mode = req_string(obj, "theme_mode")?;
+    let mode = req_string(obj, "mode")?;
+    let selected_family_name = opt_string(obj, "selected_family_name")?;
+    let selected_effort = opt_string(obj, "selected_effort")?;
+    let lsp_enabled = obj
+        .get("lsp_enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let active_project_id = req_usize(obj, "active_project_id")?;
+    let active_conversation_id = req_usize(obj, "active_conversation_id")?;
+
+    let raw_projects = obj
+        .get("projects")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "Campo obrigatório 'projects' ausente ou inválido.".to_string())?;
+    let mut projects = Vec::with_capacity(raw_projects.len());
+    for (idx, item) in raw_projects.iter().enumerate() {
+        let p = item
+            .as_object()
+            .ok_or_else(|| format!("Projeto no índice {} deve ser um objeto.", idx))?;
+        projects.push(PersistedProject {
+            id: req_usize(p, "id")?,
+            name: req_string(p, "name")?,
+            path: req_string(p, "path")?,
+            expanded: req_bool(p, "expanded")?,
+        });
+    }
+
+    let raw_conversations = obj
+        .get("conversations")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "Campo obrigatório 'conversations' ausente ou inválido.".to_string())?;
+    let mut conversations = Vec::with_capacity(raw_conversations.len());
+    for (idx, item) in raw_conversations.iter().enumerate() {
+        let c = item
+            .as_object()
+            .ok_or_else(|| format!("Conversa no índice {} deve ser um objeto.", idx))?;
+        let raw_messages = c
+            .get("messages")
+            .and_then(Value::as_array)
+            .ok_or_else(|| format!("Campo 'messages' ausente ou inválido na conversa {}.", idx))?;
+        let mut messages = Vec::with_capacity(raw_messages.len());
+        for (m_idx, m_item) in raw_messages.iter().enumerate() {
+            let m = m_item.as_object().ok_or_else(|| {
+                format!("Mensagem {} da conversa {} deve ser um objeto.", m_idx, idx)
+            })?;
+            messages.push(PersistedMessage {
+                role: req_string(m, "role")?,
+                mode: req_string(m, "mode")?,
+                text: req_string(m, "text")?,
+                created: req_string(m, "created")?,
+            });
+        }
+        conversations.push(PersistedConversation {
+            id: req_usize(c, "id")?,
+            project_id: req_usize(c, "project_id")?,
+            agy_conversation_id: opt_string(c, "agy_conversation_id")?,
+            worktree_path: opt_string(c, "worktree_path")?,
+            worktree_branch: opt_string(c, "worktree_branch")?,
+            title: req_string(c, "title")?,
+            created: req_string(c, "created")?,
+            messages,
+        });
+    }
+
+    Ok(PersistedState {
+        version,
+        theme_mode,
+        mode,
+        selected_family_name,
+        selected_effort,
+        lsp_enabled,
+        projects,
+        active_project_id,
+        conversations,
+        active_conversation_id,
+    })
+}
+
+fn req_string(obj: &serde_json::Map<String, Value>, key: &str) -> Result<String, String> {
+    obj.get(key)
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| format!("Campo obrigatório '{}' ausente ou não é string.", key))
+}
+
+fn opt_string(obj: &serde_json::Map<String, Value>, key: &str) -> Result<Option<String>, String> {
+    match obj.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.clone())),
+        Some(_) => Err(format!("Campo opcional '{}' deve ser string ou null.", key)),
+    }
+}
+
+fn req_u64(obj: &serde_json::Map<String, Value>, key: &str) -> Result<u64, String> {
+    obj.get(key)
+        .and_then(Value::as_u64)
+        .ok_or_else(|| format!("Campo obrigatório '{}' ausente ou não é inteiro positivo.", key))
+}
+
+fn req_usize(obj: &serde_json::Map<String, Value>, key: &str) -> Result<usize, String> {
+    let n = req_u64(obj, key)?;
+    usize::try_from(n).map_err(|_| format!("Campo '{}' fora do intervalo usize: {}", key, n))
+}
+
+fn req_bool(obj: &serde_json::Map<String, Value>, key: &str) -> Result<bool, String> {
+    obj.get(key)
+        .and_then(Value::as_bool)
+        .ok_or_else(|| format!("Campo obrigatório '{}' ausente ou não é booleano.", key))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_temp_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        std::env::temp_dir().join(format!("tucano-storage-test-{}-{}-{}", label, std::process::id(), nanos))
+    }
+
+    #[test]
+    fn roundtrip_save_load_state() {
+        let dir = unique_temp_dir("roundtrip");
+        let path = dir.join("nested").join("state.json");
+
+        let state = PersistedState {
+            version: 2,
+            theme_mode: "dark".into(),
+            mode: "auto".into(),
+            selected_family_name: Some("Gemini Neon".into()),
+            selected_effort: Some("High".into()),
+            lsp_enabled: false,
+            projects: vec![
+                PersistedProject {
+                    id: 1,
+                    name: "Tucano".into(),
+                    path: "C:\\proj\\Tucano".into(),
+                    expanded: true,
+                },
+                PersistedProject {
+                    id: 2,
+                    name: "Outro".into(),
+                    path: "C:\\proj\\Outro".into(),
+                    expanded: false,
+                },
+            ],
+            active_project_id: 1,
+            conversations: vec![PersistedConversation {
+                id: 10,
+                project_id: 1,
+                agy_conversation_id: Some("7f82617c-ece4-4ee9-8129-e1f33eaf6b4d".into()),
+                worktree_path: Some("C:\\wt\\tucano\\feat-a".into()),
+                worktree_branch: Some("tucano/feat-a".into()),
+                title: "Implementar persistência".into(),
+                created: "2026-12-27T01:00:00Z".into(),
+                messages: vec![
+                    PersistedMessage {
+                        role: "user".into(),
+                        mode: "auto".into(),
+                        text: "Salve as conversas localmente.".into(),
+                        created: "2026-12-27T01:00:05Z".into(),
+                    },
+                    PersistedMessage {
+                        role: "agent".into(),
+                        mode: "auto".into(),
+                        text: "Implementado em src/storage.rs.".into(),
+                        created: "2026-12-27T01:00:12Z".into(),
+                    },
+                ],
+            }],
+            active_conversation_id: 10,
+        };
+
+        save_state_to(&path, &state).expect("first save");
+        let loaded = load_state_from(&path).expect("load after first save");
+        assert_eq!(loaded, state);
+
+        // Overwrite existing file to verify atomic replace path on Windows.
+        let mut updated = state.clone();
+        updated.theme_mode = "light".into();
+        updated.selected_family_name = None;
+        updated.selected_effort = None;
+        updated.conversations[0].agy_conversation_id = None;
+        save_state_to(&path, &updated).expect("overwrite save");
+        let reloaded = load_state_from(&path).expect("load after overwrite");
+        assert_eq!(reloaded, updated);
+
+        let tmp_path = PathBuf::from(format!("{}.tmp", path.display()));
+        assert!(!tmp_path.exists(), "temp file should be cleaned up");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_and_corrupt_files_return_err() {
+        let dir = unique_temp_dir("errors");
+        let missing = dir.join("does-not-exist.json");
+        assert!(load_state_from(&missing).is_err());
+
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let corrupt = dir.join("corrupt.json");
+        fs::write(&corrupt, "{ not valid json").expect("write corrupt");
+        assert!(load_state_from(&corrupt).is_err());
+
+        let incomplete = dir.join("incomplete.json");
+        fs::write(&incomplete, r#"{"version": 1}"#).expect("write incomplete");
+        assert!(load_state_from(&incomplete).is_err());
+
+        let legacy_v06 = dir.join("legacy.json");
+        fs::write(
+            &legacy_v06,
+            r#"{
+                "version": 1,
+                "theme_mode": "dark",
+                "mode": "auto",
+                "selected_family_name": null,
+                "selected_effort": null,
+                "projects": [{"id": 1, "name": "P", "path": "C:\\P", "expanded": true}],
+                "active_project_id": 1,
+                "conversations": [{
+                    "id": 1,
+                    "project_id": 1,
+                    "agy_conversation_id": null,
+                    "title": "Antiga",
+                    "created": "2026-12-26T00:00:00Z",
+                    "messages": []
+                }],
+                "active_conversation_id": 1
+            }"#,
+        )
+        .expect("write legacy");
+        let loaded = load_state_from(&legacy_v06).expect("load legacy v0.6");
+        assert!(loaded.lsp_enabled);
+        assert_eq!(loaded.conversations[0].worktree_path, None);
+        assert_eq!(loaded.conversations[0].worktree_branch, None);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

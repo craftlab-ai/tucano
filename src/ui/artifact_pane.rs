@@ -1,0 +1,879 @@
+use iced::widget::{
+    button, column, container, horizontal_space, row, rule, scrollable, text, text_input,
+};
+use iced::{Alignment, Element, Length, Padding};
+
+use crate::model::{badge_for, human_size, DiffKind, PanelTab, Review};
+use crate::state::{Message, TucanoApp};
+use crate::theme::{
+    bare_input, boxed, chip, fill, hairline, icon_btn, primary_btn, row_btn, search_input,
+    secondary_btn, tab_btn, thin_scroll, Palette, MEDIUM, MONO, SEMIBOLD,
+};
+use crate::ui::icons::{icon, Icon};
+use crate::ui::inline_prose;
+
+pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
+    let mut tabs = row![].spacing(2).align_y(Alignment::Center);
+    for tab in PanelTab::ALL {
+        tabs = tabs.push(
+            button(text(tab.label()).size(11.5).font(MEDIUM))
+                .padding([5, 7])
+                .style(tab_btn(p, app.panel_tab == tab))
+                .on_press(Message::SelectTab(tab)),
+        );
+    }
+
+    let header = container(
+        row![
+            tabs,
+            horizontal_space(),
+            button(icon(Icon::Close, 13.0, p.muted))
+                .padding([5, 6])
+                .style(icon_btn(p))
+                .on_press(Message::TogglePanel),
+        ]
+        .align_y(Alignment::Center),
+    )
+    .height(40)
+    .padding([0, 8])
+    .align_y(Alignment::Center);
+
+    let body: Element<'a, Message> = match app.panel_tab {
+        PanelTab::Summary => summary_view(app, p),
+        PanelTab::Editor => crate::ui::editor::view(app, p),
+        PanelTab::Review => review_view(app, p),
+        PanelTab::Browser => browser_view(app, p),
+        PanelTab::Terminal => terminal_view(app, p),
+        PanelTab::Files => files_view(app, p),
+    };
+
+    container(
+        column![header, rule::Rule::horizontal(1).style(hairline(p)), body]
+            .width(Length::Fill)
+            .height(Length::Fill),
+    )
+    .width(480)
+    .height(Length::Fill)
+    .style(fill(p.panel))
+    .into()
+}
+
+fn summary_view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
+    let Some(conv) = app.active_conversation() else {
+        return empty("Nenhuma conversa ativa.", p);
+    };
+
+    let art = conv
+        .active_artifact
+        .and_then(|id| conv.artifacts.iter().find(|a| a.id == id))
+        .or_else(|| conv.artifacts.last());
+
+    let Some(art) = art else {
+        return empty(
+            "Envie uma solicitação ou clique em 'Inspecionar workspace' para gerar um resumo real.",
+            p,
+        );
+    };
+
+    let file_strip = container(
+        row![
+            icon(Icon::FileText, 13.0, p.muted),
+            text(&art.file_name).size(12).font(MONO).color(p.muted),
+        ]
+        .spacing(7)
+        .align_y(Alignment::Center),
+    )
+    .padding([8, 16])
+    .width(Length::Fill);
+
+    let mut content = column![
+        text(&art.title).size(18).font(SEMIBOLD).color(p.text),
+        inline_prose(&art.summary, p, 13.0),
+    ]
+    .spacing(10);
+
+    for sec in &art.sections {
+        content = content.push(container(
+            text(&sec.heading).size(11).font(MEDIUM).color(p.muted),
+        ).padding(Padding {
+            top: 8.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        }));
+
+        for item in &sec.items {
+            let item_card = container(
+                row![
+                    container(text(&item.badge).size(10).font(MONO).color(p.badge_text))
+                        .padding([2, 6])
+                        .style(chip(p.badge_bg, 4.0)),
+                    text(&item.path).size(12.5).font(MONO).color(p.text),
+                    horizontal_space(),
+                    text(&item.note).size(12).color(p.muted),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([8, 12])
+            .style(boxed(p.surface, p.border, 8.0));
+
+            content = content.push(item_card);
+        }
+    }
+
+    if let Some(v) = &art.verification {
+        let (ver_fg, ver_bg, ver_border, ver_icon) = if v.ok {
+            (p.ok, p.ok_bg, p.ok_border, Icon::Check)
+        } else {
+            (p.minus, p.minus_bg, p.minus_border, Icon::AlertTriangle)
+        };
+        let ver_card = container(
+            row![
+                icon(ver_icon, 15.0, ver_fg),
+                column![
+                    text(&v.title).size(13).font(MEDIUM).color(ver_fg),
+                    text(&v.detail).size(12).color(p.text_2),
+                ]
+                .spacing(2),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([11, 14])
+        .style(boxed(ver_bg, ver_border, 10.0));
+
+        content = content.push(container(ver_card).padding(Padding {
+            top: 8.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        }));
+    }
+
+    column![
+        file_strip,
+        rule::Rule::horizontal(1).style(hairline(p)),
+        scrollable(content.padding(16))
+            .height(Length::Fill)
+            .style(thin_scroll(p)),
+    ]
+    .height(Length::Fill)
+    .into()
+}
+
+fn review_view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
+    let refresh = button(text("Atualizar").size(11.5))
+        .padding([4, 9])
+        .style(secondary_btn(p))
+        .on_press(Message::RefreshReview);
+
+    let mut header_row = row![
+        text("Alterações Git").size(13).font(MEDIUM).color(p.text),
+        horizontal_space(),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+
+    if !app.diff_comments.is_empty() {
+        header_row = header_row.push(
+            button(
+                row![
+                    icon(Icon::Send, 11.0, p.on_accent),
+                    text(format!("Enviar comentários ({})", app.diff_comments.len())).size(11.0),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .padding([4, 9])
+            .style(primary_btn(p))
+            .on_press(Message::SendDiffCommentsToAgent),
+        );
+    }
+    header_row = header_row.push(refresh);
+
+    let mut top_col = column![container(header_row).padding([10, 12])].spacing(0);
+
+    if matches!(app.review, Review::Changes(_)) {
+        let commit_bar = container(
+            row![
+                text_input("Mensagem de commit...", &app.commit_message)
+                    .on_input(Message::CommitMessageChanged)
+                    .on_submit(Message::GitCommit)
+                    .padding([5, 8])
+                    .size(11.5)
+                    .style(bare_input(p)),
+                button(text("Commit").size(11.5))
+                    .padding([4, 10])
+                    .style(primary_btn(p))
+                    .on_press(Message::GitCommit),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .padding([6, 12])
+        .width(Length::Fill)
+        .style(fill(p.surface));
+        top_col = top_col
+            .push(rule::Rule::horizontal(1).style(hairline(p)))
+            .push(commit_bar);
+    }
+
+    if let Some(notice) = &app.git_action_notice {
+        let is_err = notice.starts_with("Erro") || notice.starts_with("Falha");
+        top_col = top_col.push(
+            container(
+                text(notice)
+                    .size(11.0)
+                    .color(if is_err { p.minus } else { p.ok }),
+            )
+            .padding([4, 12])
+            .width(Length::Fill)
+            .style(fill(if is_err { p.del_bg } else { p.ok_bg })),
+        );
+    }
+
+    let body: Element<'a, Message> = match &app.review {
+        Review::Loading => empty("Lendo git status / diff...", p),
+        Review::NotRepo => empty("Esta pasta não é um repositório Git.", p),
+        Review::Clean => empty("Nenhuma alteração pendente no working tree.", p),
+        Review::Failed(err) => empty_owned(format!("Erro: {}", err), p),
+        Review::Changes(files) => {
+            let mut list = column![].spacing(12).padding(Padding {
+                top: 8.0,
+                right: 12.0,
+                bottom: 16.0,
+                left: 12.0,
+            });
+
+            for file in files {
+                let badge = badge_for(std::path::Path::new(&file.path), false);
+                let status_bg = if file.staged {
+                    p.ok_bg
+                } else if file.untracked {
+                    p.plan_bg
+                } else {
+                    p.badge_bg
+                };
+                let status_fg = if file.staged {
+                    p.ok
+                } else if file.untracked {
+                    p.plan_text
+                } else {
+                    p.badge_text
+                };
+
+                let mut action_row = row![].spacing(4).align_y(Alignment::Center);
+                if file.staged {
+                    action_row = action_row.push(
+                        button(text("Unstage").size(10.5))
+                            .padding([2, 6])
+                            .style(secondary_btn(p))
+                            .on_press(Message::GitUnstageFile(file.path.clone())),
+                    );
+                } else {
+                    action_row = action_row.push(
+                        button(
+                            row![
+                                icon(Icon::CheckSquare, 10.5, p.text),
+                                text("Stage").size(10.5),
+                            ]
+                            .spacing(3)
+                            .align_y(Alignment::Center),
+                        )
+                        .padding([2, 6])
+                        .style(secondary_btn(p))
+                        .on_press(Message::GitStageFile(file.path.clone())),
+                    );
+                }
+
+                let asking_discard = app
+                    .confirm_discard_file
+                    .as_ref()
+                    .is_some_and(|(f, _)| f == &file.path);
+                if asking_discard {
+                    let is_untracked = app
+                        .confirm_discard_file
+                        .as_ref()
+                        .is_some_and(|(_, u)| *u);
+                    action_row = action_row
+                        .push(
+                            button(text("Confirmar").size(10.5).color(p.minus))
+                                .padding([2, 6])
+                                .style(secondary_btn(p))
+                                .on_press(Message::GitConfirmDiscardFile(
+                                    file.path.clone(),
+                                    is_untracked,
+                                )),
+                        )
+                        .push(
+                            button(text("Não").size(10.5))
+                                .padding([2, 6])
+                                .style(secondary_btn(p))
+                                .on_press(Message::GitCancelDiscard),
+                        );
+                } else if !file.staged {
+                    action_row = action_row.push(
+                        button(icon(Icon::Trash, 11.0, p.muted))
+                            .padding([3, 5])
+                            .style(icon_btn(p))
+                            .on_press(Message::GitAskDiscardFile(file.path.clone())),
+                    );
+                }
+
+                let file_hdr = container(
+                    column![
+                        row![
+                            container(text(badge).size(9.5).font(MONO).color(p.badge_text))
+                                .padding([1, 5])
+                                .style(chip(p.badge_bg, 4.0)),
+                            container(text(&file.status_code).size(9.5).font(MONO).color(status_fg))
+                                .padding([1, 5])
+                                .style(chip(status_bg, 4.0)),
+                            text(&file.path).size(11.5).font(MONO).color(p.text),
+                            horizontal_space(),
+                            text(format!("+{}", file.added))
+                                .size(11.0)
+                                .font(MONO)
+                                .color(p.plus),
+                            text(format!("-{}", file.removed))
+                                .size(11.0)
+                                .font(MONO)
+                                .color(p.minus),
+                        ]
+                        .spacing(5)
+                        .align_y(Alignment::Center),
+                        row![horizontal_space(), action_row].align_y(Alignment::Center),
+                    ]
+                    .spacing(4),
+                )
+                .padding([7, 9])
+                .width(Length::Fill)
+                .style(fill(p.surface));
+
+                let mut lines_col = column![].spacing(0);
+                for line in file.lines.iter().take(250) {
+                    let (bg, fg, sign) = match line.kind {
+                        DiffKind::Hunk => (p.hover, p.plan_text, ""),
+                        DiffKind::Added => (p.add_bg, p.plus, "+"),
+                        DiffKind::Removed => (p.del_bg, p.minus, "-"),
+                        DiffKind::Context => (p.panel, p.text_2, " "),
+                    };
+                    let no = line
+                        .number
+                        .map(|n| format!("{:>4}", n))
+                        .unwrap_or_else(|| "    ".into());
+
+                    let line_btn = button(
+                        row![
+                            text(no).size(10.5).font(MONO).color(p.muted),
+                            text(sign).size(11.0).font(MONO).color(fg),
+                            text(&line.text)
+                                .size(11.0)
+                                .font(MONO)
+                                .color(fg)
+                                .width(Length::Fill),
+                            icon(Icon::MessageSquare, 10.0, p.muted),
+                        ]
+                        .spacing(5)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([2, 7])
+                    .width(Length::Fill)
+                    .style(move |_, s| {
+                        let hover_bg = if matches!(s, button::Status::Hovered) {
+                            p.hover
+                        } else {
+                            bg
+                        };
+                        button::Style {
+                            background: Some(hover_bg.into()),
+                            border: iced::Border::default(),
+                            text_color: fg,
+                            ..Default::default()
+                        }
+                    })
+                    .on_press(Message::OpenDiffComment {
+                        file: file.path.clone(),
+                        line: line.number,
+                        snippet: line.text.clone(),
+                    });
+
+                    lines_col = lines_col.push(line_btn);
+
+                    // Existing saved comments for this line
+                    for c in app
+                        .diff_comments
+                        .iter()
+                        .filter(|c| c.file == file.path && c.line == line.number)
+                    {
+                        lines_col = lines_col.push(
+                            container(
+                                row![
+                                    icon(Icon::MessageSquare, 11.0, p.accent),
+                                    text(&c.body).size(11.0).color(p.text).width(Length::Fill),
+                                    button(icon(Icon::Close, 10.0, p.muted))
+                                        .padding([2, 4])
+                                        .style(icon_btn(p))
+                                        .on_press(Message::DeleteDiffComment(c.id)),
+                                ]
+                                .spacing(6)
+                                .align_y(Alignment::Center),
+                            )
+                            .padding([4, 10])
+                            .width(Length::Fill)
+                            .style(boxed(p.surface, p.accent, 6.0)),
+                        );
+                    }
+
+                    // Active inline comment draft box
+                    let is_draft_here = app
+                        .active_comment_target
+                        .as_ref()
+                        .is_some_and(|(f, l, _)| f == &file.path && *l == line.number);
+                    if is_draft_here {
+                        lines_col = lines_col.push(
+                            container(
+                                row![
+                                    text_input("Comentar nesta linha...", &app.active_comment_draft)
+                                        .on_input(Message::DiffCommentDraftChanged)
+                                        .on_submit(Message::SaveDiffComment)
+                                        .padding([4, 7])
+                                        .size(11.0)
+                                        .style(bare_input(p)),
+                                    button(text("Salvar").size(10.5))
+                                        .padding([3, 8])
+                                        .style(primary_btn(p))
+                                        .on_press(Message::SaveDiffComment),
+                                    button(text("Cancelar").size(10.5))
+                                        .padding([3, 8])
+                                        .style(secondary_btn(p))
+                                        .on_press(Message::CancelDiffComment),
+                                ]
+                                .spacing(5)
+                                .align_y(Alignment::Center),
+                            )
+                            .padding([5, 8])
+                            .width(Length::Fill)
+                            .style(boxed(p.surface, p.border, 6.0)),
+                        );
+                    }
+                }
+
+                if file.lines.len() > 250 {
+                    lines_col = lines_col.push(
+                        container(
+                            text(format!(
+                                "... +{} linhas omitidas",
+                                file.lines.len() - 250
+                            ))
+                            .size(10.5)
+                            .font(MONO)
+                            .color(p.muted),
+                        )
+                        .padding([4, 8])
+                        .width(Length::Fill)
+                        .style(fill(p.surface)),
+                    );
+                }
+
+                list = list.push(
+                    container(
+                        column![file_hdr, rule::Rule::horizontal(1).style(hairline(p)), lines_col],
+                    )
+                    .width(Length::Fill)
+                    .style(boxed(p.panel, p.border, 10.0)),
+                );
+            }
+
+            scrollable(list)
+                .height(Length::Fill)
+                .style(thin_scroll(p))
+                .into()
+        }
+    };
+
+    column![top_col, rule::Rule::horizontal(1).style(hairline(p)), body]
+        .height(Length::Fill)
+        .into()
+}
+
+fn ansi_to_color(c: crate::pty::AnsiColor, p: Palette) -> iced::Color {
+    use crate::pty::AnsiColor;
+    match c {
+        AnsiColor::Default => p.text,
+        AnsiColor::Black | AnsiColor::BrightBlack => p.muted,
+        AnsiColor::Red | AnsiColor::BrightRed => p.minus,
+        AnsiColor::Green | AnsiColor::BrightGreen => p.ok,
+        AnsiColor::Yellow | AnsiColor::BrightYellow => p.accent,
+        AnsiColor::Blue | AnsiColor::BrightBlue | AnsiColor::Cyan | AnsiColor::BrightCyan => {
+            p.plan_text
+        }
+        AnsiColor::Magenta | AnsiColor::BrightMagenta => p.badge_text,
+        AnsiColor::White | AnsiColor::BrightWhite => p.text,
+    }
+}
+
+fn terminal_view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
+    let cwd = app.active_cwd().display().to_string();
+    let pty_key = app.active_pty_key();
+
+    let top = container(
+        row![
+            text(cwd).size(10.5).font(MONO).color(p.muted),
+            horizontal_space(),
+            button(text("Ctrl+C").size(10.5).font(MONO))
+                .padding([3, 7])
+                .style(secondary_btn(p))
+                .on_press(Message::PtySendCtrlC),
+            button(text("Reiniciar").size(10.5))
+                .padding([3, 7])
+                .style(secondary_btn(p))
+                .on_press(Message::PtyRestart),
+            button(text("Limpar").size(10.5))
+                .padding([3, 7])
+                .style(secondary_btn(p))
+                .on_press(Message::ClearTerminal),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center),
+    )
+    .padding([8, 10]);
+
+    let mut lines_col = column![].spacing(1).padding([8, 10]);
+    if let Some(err) = &app.pty_notice {
+        lines_col = lines_col.push(text(err).size(11.5).font(MONO).color(p.minus));
+    }
+
+    if let Some(buf) = app.pty_buffers.get(&pty_key) {
+        let lines = buf.visible_lines();
+        for line in lines.iter().rev().take(300).rev() {
+            let mut spans: Vec<iced::widget::text::Span<'_, Message, iced::Font>> = Vec::new();
+            for sp in &line.spans {
+                let s = iced::widget::span(sp.text.clone())
+                    .font(MONO)
+                    .color(ansi_to_color(sp.style.fg, p));
+                spans.push(s);
+            }
+            if spans.is_empty() {
+                lines_col = lines_col.push(text(" ").size(11.0).font(MONO));
+            } else {
+                lines_col = lines_col.push(iced::widget::rich_text(spans).size(11.5));
+            }
+        }
+    } else {
+        lines_col = lines_col.push(
+            text("Iniciando sessão interativa PowerShell (ConPTY)...")
+                .size(11.5)
+                .font(MONO)
+                .color(p.muted),
+        );
+    }
+
+    let prompt_bar = container(
+        row![
+            text(">").size(13).font(MONO).color(p.accent),
+            text_input("Digite um comando para o PTY...", &app.term_input)
+                .on_input(Message::TermInputChanged)
+                .on_submit(Message::RunTermCommand)
+                .padding([5, 6])
+                .size(12.0)
+                .font(MONO)
+                .style(bare_input(p)),
+            button(text("Enviar").size(11.5))
+                .padding([5, 10])
+                .style(primary_btn(p))
+                .on_press(Message::RunTermCommand),
+        ]
+        .spacing(7)
+        .align_y(Alignment::Center),
+    )
+    .padding([7, 10])
+    .style(boxed(p.surface, p.border, 10.0));
+
+    column![
+        top,
+        rule::Rule::horizontal(1).style(hairline(p)),
+        container(
+            scrollable(lines_col)
+                .height(Length::Fill)
+                .width(Length::Fill)
+                .style(thin_scroll(p)),
+        )
+        .height(Length::Fill)
+        .width(Length::Fill)
+        .style(fill(p.bg)),
+        container(prompt_bar).padding(10),
+    ]
+    .height(Length::Fill)
+    .into()
+}
+
+fn browser_view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
+    let url_bar = container(
+        row![
+            text_input("https://...", &app.browser_url)
+                .on_input(Message::BrowserUrlChanged)
+                .on_submit(Message::OpenExternalUrl)
+                .padding([5, 8])
+                .size(12.5)
+                .font(MONO)
+                .style(bare_input(p)),
+            button(text("Abrir").size(12))
+                .padding([5, 12])
+                .style(primary_btn(p))
+                .on_press(Message::OpenExternalUrl),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    )
+    .padding([6, 10])
+    .style(boxed(p.surface, p.border, 10.0));
+
+    container(
+        column![
+            url_bar,
+            container(
+                column![
+                    text("Navegador externo").size(14).font(MEDIUM).color(p.text),
+                    text("Esta versão 100% Rust em iced não embute um motor WebView. Clique em 'Abrir' para lançar a URL no navegador padrão do Windows.")
+                        .size(12.5)
+                        .color(p.muted),
+                ]
+                .spacing(6),
+            )
+            .padding(14)
+            .width(Length::Fill)
+            .style(boxed(p.surface, p.border, 10.0)),
+        ]
+        .spacing(12)
+        .padding(14),
+    )
+    .height(Length::Fill)
+    .into()
+}
+
+fn files_view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
+    let proj_name = app
+        .active_project()
+        .map(|pr| pr.name.as_str())
+        .unwrap_or("Projeto");
+    let proj_root = app.active_cwd().display().to_string();
+
+    let mut hdr_col = column![
+        text(proj_root).size(10.5).font(MONO).color(p.muted),
+        row![
+            text(format!("{} · {} itens", proj_name, app.tree_rows.len()))
+                .size(12)
+                .color(p.text_2),
+            horizontal_space(),
+            button(
+                row![
+                    icon(Icon::Search, 11.5, if app.text_search_open { p.accent } else { p.muted }),
+                    text("Buscar").size(11),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+            )
+            .padding([3, 7])
+            .style({
+                let active = app.text_search_open;
+                move |t, s| {
+                    if active {
+                        tab_btn(p, true)(t, s)
+                    } else {
+                        secondary_btn(p)(t, s)
+                    }
+                }
+            })
+            .on_press(Message::ToggleTextSearch),
+            button(icon(Icon::Refresh, 11.5, p.muted))
+                .padding([4, 6])
+                .style(secondary_btn(p))
+                .on_press(Message::RefreshFiles),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center),
+    ]
+    .spacing(6);
+
+    if app.text_search_open {
+        let search_box = text_input("Buscar texto no projeto (Ctrl+Shift+F)...", &app.text_search_query)
+            .on_input(Message::TextSearchChanged)
+            .padding([5, 9])
+            .size(12)
+            .style(search_input(p));
+        hdr_col = hdr_col.push(search_box);
+    }
+
+    let header = container(hdr_col).padding([9, 12]);
+
+    let body: Element<'a, Message> = if app.text_search_open && !app.text_search_query.trim().is_empty() {
+        let mut results = column![].spacing(3).padding([6, 8]);
+        if app.text_search_results.is_empty() {
+            results = results.push(
+                container(
+                    text("Nenhuma ocorrência encontrada.")
+                        .size(12)
+                        .color(p.muted),
+                )
+                .padding(14),
+            );
+        } else {
+            results = results.push(
+                container(
+                    text(format!("{} resultados", app.text_search_results.len()))
+                        .size(11)
+                        .color(p.muted),
+                )
+                .padding([2, 6]),
+            );
+            for m in &app.text_search_results {
+                let item = button(
+                    column![
+                        row![
+                            text(&m.rel_path).size(11.5).font(MONO).color(p.accent),
+                            text(format!(":{}", m.line_no))
+                                .size(11)
+                                .font(MONO)
+                                .color(p.plan_text),
+                        ]
+                        .spacing(2),
+                        text(&m.line_text).size(11).font(MONO).color(p.text_2),
+                    ]
+                    .spacing(2),
+                )
+                .width(Length::Fill)
+                .padding([5, 8])
+                .style(row_btn(p, false))
+                .on_press(Message::OpenSearchMatch(m.path.clone(), m.line_no));
+                results = results.push(item);
+            }
+        }
+        scrollable(results)
+            .height(Length::Fill)
+            .style(thin_scroll(p))
+            .into()
+    } else {
+        let mut list = column![].spacing(1).padding([6, 6]);
+        let active_editor_path = app
+            .active_editor_tab
+            .and_then(|id| app.editor_tabs.iter().find(|t| t.id == id))
+            .map(|t| &t.path);
+
+        for row_item in &app.tree_rows {
+            let indent = (row_item.depth as f32) * 14.0;
+            let is_selected = active_editor_path == Some(&row_item.path);
+
+            let content = if row_item.is_dir {
+                let chev = if row_item.expanded {
+                    Icon::ChevronDown
+                } else {
+                    Icon::ChevronRight
+                };
+                row![
+                    icon(chev, 11.0, p.muted),
+                    icon(
+                        Icon::Folder,
+                        13.0,
+                        if row_item.expanded {
+                            p.plan_text
+                        } else {
+                            p.muted
+                        },
+                    ),
+                    text(&row_item.name)
+                        .size(12.0)
+                        .font(MEDIUM)
+                        .color(p.text),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center)
+            } else {
+                let badge = badge_for(&row_item.path, false);
+                row![
+                    container(text(badge).size(9.0).font(MONO).color(p.badge_text))
+                        .padding([1, 4])
+                        .style(chip(p.badge_bg, 3.0)),
+                    text(&row_item.name).size(12.0).color(p.text_2),
+                    horizontal_space(),
+                    text(human_size(row_item.size))
+                        .size(10.5)
+                        .font(MONO)
+                        .color(p.muted),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center)
+            };
+
+            let msg = if row_item.is_dir {
+                Message::ToggleTreeDir(row_item.path.clone())
+            } else {
+                Message::OpenFile(row_item.path.clone())
+            };
+
+            let item_btn = button(container(content).padding(Padding {
+                top: 0.0,
+                right: 0.0,
+                bottom: 0.0,
+                left: indent,
+            }))
+            .width(Length::Fill)
+            .padding([4, 6])
+            .style(row_btn(p, is_selected))
+            .on_press(msg);
+
+            list = list.push(item_btn);
+        }
+
+        if app.tree_rows.is_empty() {
+            list = list.push(
+                container(text("Pasta vazia.").size(12).color(p.muted)).padding(14),
+            );
+        }
+
+        scrollable(list)
+            .height(Length::Fill)
+            .style(thin_scroll(p))
+            .into()
+    };
+
+    let mut main_col = column![
+        header,
+        rule::Rule::horizontal(1).style(hairline(p)),
+        body,
+    ]
+    .height(Length::Fill);
+
+    if let Some(notice) = &app.editor_notice {
+        if notice.starts_with("Arquivo binário")
+            || notice.starts_with("Arquivo muito grande")
+            || notice.starts_with("Erro")
+        {
+            main_col = main_col.push(
+                container(text(notice).size(11).color(p.minus))
+                    .padding([6, 10])
+                    .width(Length::Fill)
+                    .style(fill(p.del_bg)),
+            );
+        }
+    }
+
+    main_col.into()
+}
+
+fn empty<'a>(msg: &'a str, p: Palette) -> Element<'a, Message> {
+    container(text(msg).size(12.5).color(p.muted))
+        .padding(24)
+        .center(Length::Fill)
+        .into()
+}
+
+fn empty_owned<'a>(msg: String, p: Palette) -> Element<'a, Message> {
+    container(text(msg).size(12.5).color(p.minus))
+        .padding(24)
+        .center(Length::Fill)
+        .into()
+}

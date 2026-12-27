@@ -1,0 +1,79 @@
+# BUGS & ARMADILHAS — Tucano
+
+> **Regra de uso (obrigatória para agentes):**
+> Leia este arquivo **antes** de alterar qualquer código. Sempre que encontrar um bug, corrigir uma falha ou descobrir uma armadilha técnica, atualize a seção correspondente antes de concluir a tarefa.
+
+---
+
+## Bugs Conhecidos / Em Aberto
+
+No momento não há bugs abertos catalogados. Quando um novo problema for identificado e não for corrigido no mesmo turno, registre-o aqui usando o modelo no final do arquivo.
+
+---
+
+## Bugs Corrigidos & Causa Raiz
+
+### 1. Glifos quebrados (tofu `□`) na UI no Windows
+- **Versão / Origem:** `v0.2`
+- **Sintoma:** Ícones em Unicode exótico apareciam como caixas `□` na fonte padrão do Windows.
+- **Causa raiz:** A fonte de sistema utilizada pelo `iced` no Windows não possui cobertura para símbolos Unicode exóticos.
+- **Correção & arquivos:** Substituídos os glifos proibidos por ícones vetoriais SVG em `src/ui/icons.rs`.
+- **Prevenção / teste:** `scripts/verify.ps1` (etapa `[2/4]`) bloqueia a lista de glifos proibidos em `src/ui/*.rs`.
+
+### 2. Bloqueio de UI e ausência de streaming em `agy -p`
+- **Versão / Origem:** `v0.4`
+- **Sintoma:** Chamadas bloqueantes via `agy -p` impediam streaming em tempo real e interação com permissões/perguntas do agente.
+- **Causa raiz:** Execução por subprocesso único bloqueante em vez de protocolo persistente bidirecional.
+- **Correção & arquivos:** Migrado para cliente ACP persistente (`agy acp --stdio`, JSON-RPC 2.0) em `src/acp.rs`, com streaming via `iced::Subscription`, cancelamento (`session/cancel`) e card de permissões (`session/request_permission`).
+- **Prevenção / teste:** Testes unitários em `src/acp.rs` cobrindo fluxo ACP.
+
+### 3. Falha de `fs::rename` sobre arquivo existente no Windows (`state.json`)
+- **Versão / Origem:** `v0.5`
+- **Sintoma:** Salvamento atômico de `%APPDATA%\Tucano\state.json` podia falhar ao sobrescrever um arquivo já existente.
+- **Causa raiz:** No Windows, `std::fs::rename` pode falhar quando o destino já existe.
+- **Correção & arquivos:** Implementado fallback em `src/storage.rs` que remove o destino existente apenas quando o primeiro `fs::rename(&tmp_path, path)` falha e tenta novamente.
+- **Prevenção / teste:** Teste unitário em `src/storage.rs` validando sobrescrita de arquivo existente no caminho de substituição atômica no Windows.
+
+### 4. Falha ao retomar sessão ACP expirada via `session/load`
+- **Versão / Origem:** `v0.5`
+- **Sintoma:** Retomar uma conversa persistida podia falhar quando a sessão anterior não existia mais no servidor ACP.
+- **Causa raiz:** O ID da sessão salva pode ficar inválido/desconhecido entre execuções do backend ACP.
+- **Correção & arquivos:** Adicionado fallback automático de `session/load` para `session/new` controlado por `should_fallback_load_to_new` em `src/acp.rs`, além de reconexão automática com aviso na barra de status.
+- **Prevenção / teste:** Teste unitário `load_session_fallback_and_bootstrap` em `src/acp.rs`.
+
+### 5. EOF travado no ConPTY do Windows
+- **Versão / Origem:** `v0.7`
+- **Sintoma:** O leitor do terminal embutido não recebia EOF corretamente ao encerrar o shell no Windows.
+- **Causa raiz:** Manter o handle `slave` do ConPTY aberto no processo pai impede a entrega de EOF.
+- **Correção & arquivos:** Descarte imediato (`drop`) do handle `slave` após o spawn da sessão em `src/pty.rs`.
+- **Prevenção / teste:** Manter o `drop(slave)` logo após criar o processo filho em `src/pty.rs`.
+
+### 6. Poluição de `git status` e busca duplicada por Git worktrees
+- **Versão / Origem:** `v0.7`
+- **Sintoma:** Criar worktrees dentro do repositório principal polui `git status` e duplica arquivos na árvore/busca.
+- **Causa raiz:** Worktrees armazenados dentro do workspace monitorado são tratados como conteúdo local do repositório.
+- **Correção & arquivos:** Git worktrees isolados fora do repositório principal, em `%LOCALAPPDATA%\Tucano\worktrees\...`, gerenciados por `src/worktree.rs`.
+- **Prevenção / teste:** Testes unitários de `worktree` executados em `cargo test`.
+
+---
+
+## Armadilhas Técnicas (Pitfalls) — Não Regredir
+
+- **`CREATE_NO_WINDOW` (`0x0800_0000`) em subprocessos Windows:** ao criar subprocessos ocultos no Windows, aplicar `creation_flags(CREATE_NO_WINDOW)` sob `#[cfg(target_os = "windows")]` para evitar janelas de console piscando (usado em `src/worktree.rs` e `src/lsp.rs`; manter atenção nos subprocessos de `src/acp.rs` e `src/agy.rs`).
+- **URIs `file:///` e framing LSP:** no Windows, caminhos precisam de conversão correta entre `Path` e URI em `src/lsp.rs` (`path_to_file_uri` / `file_uri_to_path`). O framing JSON-RPC do LSP usa `Content-Length` em **bytes** (`body.len()`), nunca em caracteres.
+- **Retrocompatibilidade do `state.json`:** `src/storage.rs` persiste o formato `v2` mantendo leitura retrocompatível do legado `v0.6`; qualquer alteração de schema deve preservar essa migração.
+- **Build sem warnings:** `scripts/verify.ps1` executa `cargo test` e `cargo build` com `RUSTFLAGS="-D warnings"`. Qualquer warning novo quebra a verificação.
+- **`debug.log`:** processos de navegador (ex.: `dns_config_service_win.cc`) podem gerar `debug.log` na raiz; mantê-lo listado no `.gitignore` para não sujar commits.
+
+---
+
+## Modelo para Novos Registros
+
+```markdown
+### N. Título curto do bug
+- **Data / Versão:** YYYY-MM-DD (`v0.x`)
+- **Sintoma:** O que o usuário/teste observou.
+- **Causa raiz:** Por que aconteceu tecnicamente.
+- **Correção & arquivos:** O que foi alterado (ou `Em aberto` se ainda não corrigido) e em quais arquivos.
+- **Prevenção / teste:** Teste unitário, verificação ou regra que evita regressão.
+```

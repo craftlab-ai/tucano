@@ -1,0 +1,632 @@
+<!DOCTYPE html>
+<html lang="pt-BR" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Tucano — IDE agêntico 100% Rust com motor ACP oficial do Antigravity</title>
+  <meta name="description" content="Tucano v0.4.0: aplicativo desktop nativo em Rust (iced 0.13 + tokio) conectado à assinatura Google Antigravity via protocolo ACP oficial (agy acp --stdio).">
+  <link rel="icon" type="image/png" href="assets/logo.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#conteudo">Ir para o conteúdo principal</a>
+
+  <header class="site-header" id="topo">
+    <div class="container header-inner">
+      <a href="#topo" class="brand" aria-label="Tucano — Início">
+        <img src="assets/logo.png" alt="Logo do Tucano" class="brand-logo" width="32" height="32">
+        <span class="brand-name">Tucano</span>
+        <span class="version-pill">v0.4.0</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Navegação principal">
+        <a href="#recursos">Recursos</a>
+        <a href="#arquitetura">Motor ACP</a>
+        <a href="#stack">Stack Rust</a>
+        <a href="#comecar">Como executar</a>
+      </nav>
+
+      <div class="header-actions">
+        <button
+          type="button"
+          class="theme-toggle"
+          id="theme-toggle"
+          aria-label="Alternar tema claro e escuro"
+          aria-pressed="false"
+        >
+          <svg class="icon icon-sun" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path>
+          </svg>
+          <svg class="icon icon-moon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+          <span class="theme-toggle-label" id="theme-toggle-label">Escuro</span>
+        </button>
+
+        <a href="#comecar" class="btn btn-primary btn-sm header-cta">Executar local</a>
+
+        <button
+          type="button"
+          class="mobile-menu-btn"
+          id="mobile-menu-btn"
+          aria-label="Abrir menu de navegação"
+          aria-expanded="false"
+          aria-controls="mobile-nav"
+        >
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 7h16M4 12h16M4 17h16"></path>
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <nav class="mobile-nav" id="mobile-nav" aria-label="Menu móvel" hidden>
+      <div class="container mobile-nav-inner">
+        <a href="#recursos">Recursos</a>
+        <a href="#arquitetura">Motor ACP</a>
+        <a href="#stack">Stack Rust</a>
+        <a href="#comecar">Como executar</a>
+      </div>
+    </nav>
+  </header>
+
+  <main id="conteudo">
+    <!-- Hero -->
+    <section class="hero">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <div class="eyebrow">
+            <span class="eyebrow-dot" aria-hidden="true"></span>
+            <span>Rust 2021 · iced 0.13.1 · agy acp --stdio</span>
+          </div>
+
+          <h1>IDE agêntico 100% Rust com motor ACP oficial do Antigravity.</h1>
+
+          <p class="hero-lead">
+            Interface desktop nativa em <strong>Português (Brasil)</strong> para conduzir conversas com agentes, inspecionar arquivos, revisar <code>git diff HEAD</code> e rodar terminal PowerShell usando exclusivamente a CLI oficial <code>agy</code>.
+          </p>
+
+          <div class="hero-actions">
+            <a href="#comecar" class="btn btn-primary">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <polyline points="4 17 10 11 4 5"></polyline>
+                <line x1="12" y1="19" x2="20" y2="19"></line>
+              </svg>
+              Compilar e rodar
+            </a>
+            <a href="#arquitetura" class="btn btn-secondary">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="3" y="3" width="7" height="7" rx="1"></rect>
+                <rect x="14" y="3" width="7" height="7" rx="1"></rect>
+                <rect x="14" y="14" width="7" height="7" rx="1"></rect>
+                <rect x="3" y="14" width="7" height="7" rx="1"></rect>
+              </svg>
+              Explorar arquitetura
+            </a>
+          </div>
+
+          <ul class="hero-facts" aria-label="Fatos técnicos do projeto">
+            <li>
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M20 6L9 17l-5-5"></path>
+              </svg>
+              <span>Zero dados simulados — tudo vem de execução local real</span>
+            </li>
+            <li>
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M20 6L9 17l-5-5"></path>
+              </svg>
+              <span>Somente caminhos oficiais via CLI <code>agy</code></span>
+            </li>
+            <li>
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M20 6L9 17l-5-5"></path>
+              </svg>
+              <span>Temas Escuro e Claro nativos de <code>src/theme.rs</code></span>
+            </li>
+          </ul>
+        </div>
+
+        <!-- Interactive 3-Column IDE Workspace Architecture Preview -->
+        <div class="ide-window" aria-label="Prévia interativa da estrutura de 3 colunas do Tucano">
+          <div class="ide-topbar">
+            <div class="ide-topbar-left">
+              <img src="assets/logo.png" alt="" class="ide-mini-logo" width="18" height="18" aria-hidden="true">
+              <span class="ide-title">Tucano</span>
+              <span class="ide-sep">/</span>
+              <span class="ide-path">src/acp.rs</span>
+            </div>
+            <div class="ide-topbar-right">
+              <span class="status-pill status-ok">
+                <span class="status-dot" aria-hidden="true"></span>
+                ACP JSON-RPC 2.0
+              </span>
+              <span class="status-pill">1420 × 880</span>
+            </div>
+          </div>
+
+          <div class="ide-body">
+            <!-- Column 1: Sidebar -->
+            <aside class="ide-sidebar" aria-label="Estrutura da barra lateral">
+              <div class="ide-section-label">Navegação</div>
+              <ul class="ide-nav-list">
+                <li class="active">
+                  <svg class="icon-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
+                  Conversa
+                </li>
+                <li>
+                  <svg class="icon-xs" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
+                  Automações
+                </li>
+                <li>
+                  <svg class="icon-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87L18.18 22 12 18.56 5.82 22 7 14.14 2 9.27l6.91-1.01L12 2z"></path></svg>
+                  Customizações
+                </li>
+                <li>
+                  <svg class="icon-xs" viewBox="0 0 24 24" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line></svg>
+                  Configurações
+                </li>
+              </ul>
+
+              <div class="ide-section-label">Comandos offline</div>
+              <div class="ide-cmd-list">
+                <code>/clear</code>
+                <code>/review</code>
+                <code>/diff</code>
+                <code>/run &lt;cmd&gt;</code>
+              </div>
+
+              <div class="ide-quota-box">
+                <div class="ide-quota-title">Cota da conta</div>
+                <div class="ide-quota-sub">Consultada em tempo real via <code>agy usage</code></div>
+              </div>
+            </aside>
+
+            <!-- Column 2: Chat + Controls -->
+            <div class="ide-center">
+              <div class="ide-stream-card">
+                <div class="ide-stream-head">
+                  <span class="badge-plan">Fluxo ACP persistente</span>
+                  <code>agy acp --stdio</code>
+                </div>
+                <p class="ide-stream-desc">
+                  Sessões multi-turno em JSON-RPC 2.0 sobre <code>stdin/stdout</code> com recebimento progressivo de eventos:
+                </p>
+                <div class="ide-events">
+                  <span class="event-chip">agent_message_chunk</span>
+                  <span class="event-chip">agent_thought_chunk</span>
+                  <span class="event-chip">tool_call*</span>
+                  <span class="event-chip">usage_update</span>
+                  <span class="event-chip event-warn">session/request_permission</span>
+                  <span class="event-chip">session/cancel</span>
+                </div>
+              </div>
+
+              <div class="ide-composer">
+                <div class="ide-composer-top">
+                  <span class="ide-composer-label">Modo de operação (<code>src/model.rs</code>)</span>
+                  <div class="mode-pills" role="group" aria-label="Modos de operação do Tucano">
+                    <button type="button" class="pill-btn active" data-mode="auto" aria-pressed="true">Auto</button>
+                    <button type="button" class="pill-btn" data-mode="accept-edits" aria-pressed="false">Aceitar edições</button>
+                    <button type="button" class="pill-btn" data-mode="default" aria-pressed="false">Revisar</button>
+                    <button type="button" class="pill-btn" data-mode="plan" aria-pressed="false">Planejar</button>
+                  </div>
+                </div>
+
+                <div class="ide-composer-meta">
+                  <span id="mode-description" class="mode-desc">
+                    ID ACP: <code>auto</code> — executa o turno com fluxo autônomo padrão.
+                  </span>
+                </div>
+
+                <div class="ide-composer-bottom">
+                  <div class="effort-group" role="group" aria-label="Nível de esforço">
+                    <span class="effort-label">Esforço:</span>
+                    <button type="button" class="effort-btn" data-effort="low" aria-pressed="false">Baixo</button>
+                    <button type="button" class="effort-btn" data-effort="medium" aria-pressed="false">Médio</button>
+                    <button type="button" class="effort-btn active" data-effort="high" aria-pressed="true">Alto</button>
+                    <button type="button" class="effort-btn" data-effort="xhigh" aria-pressed="false">Extra</button>
+                  </div>
+                  <span class="acp-value-tag" id="effort-tag">effort: high</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Column 3: Artifact / Inspector Panel -->
+            <div class="ide-panel">
+              <div class="panel-tabs" role="tablist" aria-label="Abas do painel lateral do Tucano">
+                <button type="button" class="panel-tab active" role="tab" aria-selected="true" data-tab="resumo" aria-controls="tab-resumo" id="btn-resumo">Resumo</button>
+                <button type="button" class="panel-tab" role="tab" aria-selected="false" data-tab="revisao" aria-controls="tab-revisao" id="btn-revisao">Revisão</button>
+                <button type="button" class="panel-tab" role="tab" aria-selected="false" data-tab="terminal" aria-controls="tab-terminal" id="btn-terminal">Terminal</button>
+                <button type="button" class="panel-tab" role="tab" aria-selected="false" data-tab="arquivos" aria-controls="tab-arquivos" id="btn-arquivos">Arquivos</button>
+                <button type="button" class="panel-tab" role="tab" aria-selected="false" data-tab="navegador" aria-controls="tab-navegador" id="btn-navegador">Navegador</button>
+              </div>
+
+              <div class="panel-content">
+                <div class="tab-pane active" id="tab-resumo" role="tabpanel" aria-labelledby="btn-resumo">
+                  <div class="pane-kicker">Painel Resumo</div>
+                  <p>Consolida os passos reais de ferramentas (<code>WorkStep</code>), artefatos e estado da sessão ACP ativa sem conteúdo pré-preenchido.</p>
+                  <ul class="pane-list">
+                    <li><code>session/set_config_option</code> para modelo e esforço</li>
+                    <li>Cancelamento imediato via <code>session/cancel</code></li>
+                    <li>Diálogo interativo para aprovações de segurança</li>
+                  </ul>
+                </div>
+
+                <div class="tab-pane" id="tab-revisao" role="tabpanel" aria-labelledby="btn-revisao" hidden>
+                  <div class="pane-kicker">Revisão · git diff HEAD</div>
+                  <p>Inspeção assíncrona das alterações reais do repositório com destaque semântico de adições e remoções.</p>
+                  <pre class="diff-preview"><code><span class="diff-meta">@@ Cargo.toml @@</span>
+<span class="diff-del">- version = "0.3.0"</span>
+<span class="diff-add">+ version = "0.4.0"</span>
+<span class="diff-add">+ description = "Tucano — IDE agêntico 100% Rust..."</span></code></pre>
+                </div>
+
+                <div class="tab-pane" id="tab-terminal" role="tabpanel" aria-labelledby="btn-terminal" hidden>
+                  <div class="pane-kicker">Terminal · PowerShell nativo</div>
+                  <p>Execução assíncrona local via <code>tokio::process</code> direto no diretório de trabalho.</p>
+                  <pre class="term-preview"><code>PS&gt; cargo test
+PS&gt; cargo build
+PS&gt; powershell -ExecutionPolicy Bypass -File scripts/verify.ps1</code></pre>
+                </div>
+
+                <div class="tab-pane" id="tab-arquivos" role="tabpanel" aria-labelledby="btn-arquivos" hidden>
+                  <div class="pane-kicker">Arquivos · Explorador real</div>
+                  <ul class="file-tree">
+                    <li><code>src/main.rs</code> <span>entrypoint &amp; --acp-run</span></li>
+                    <li><code>src/acp.rs</code> <span>cliente ACP stdio</span></li>
+                    <li><code>src/agy.rs</code> <span>CLI agy, modelos e cota</span></li>
+                    <li><code>src/model.rs</code> <span>modos, abas e domínio</span></li>
+                    <li><code>src/theme.rs</code> <span>paletas Dark e Light</span></li>
+                    <li><code>src/ui/</code> <span>sidebar, chat, painel, icons</span></li>
+                  </ul>
+                </div>
+
+                <div class="tab-pane" id="tab-navegador" role="tabpanel" aria-labelledby="btn-navegador" hidden>
+                  <div class="pane-kicker">Navegador · Escopo transparente</div>
+                  <p>A aba integra o painel lateral sem embutir WebView ou Chromium no binário nativo, mantendo o aplicativo 100% Rust leve sobre <code>iced</code>.</p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Features -->
+    <section class="section" id="recursos">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-eyebrow">Capacidades reais</span>
+          <h2>Construído em Rust puro, sem camadas artificiais.</h2>
+          <p>Cada painel, comando e estado exibido pelo Tucano nasce de operações locais reais no sistema de arquivos, Git, PowerShell ou CLI oficial <code>agy</code>.</p>
+        </div>
+
+        <div class="cards-grid">
+          <article class="feature-card">
+            <div class="card-icon">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="16" rx="2"></rect>
+                <line x1="9" y1="4" x2="9" y2="20"></line>
+                <line x1="16" y1="4" x2="16" y2="20"></line>
+              </svg>
+            </div>
+            <h3>Shell nativo em 3 colunas</h3>
+            <p>Barra lateral de projetos e conversas, área central de chat com renderização Markdown e painel lateral retrátil em janela nativa <code>iced 0.13.1</code>.</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="card-icon">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
+              </svg>
+            </div>
+            <h3>Motor ACP persistente</h3>
+            <p>Cliente JSON-RPC 2.0 sobre <code>agy acp --stdio</code> com leitura e escrita concorrentes, streaming de mensagens, pensamentos, chamadas de ferramentas e uso.</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="card-icon">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+              </svg>
+            </div>
+            <h3>Somente caminhos oficiais</h3>
+            <p>Autenticação da Conta Google (<code>agy login</code> / <code>agy logout</code>), modelos (<code>agy models</code>) e cota (<code>agy usage</code>) exclusivamente pela CLI oficial.</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="card-icon">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="18" cy="18" r="3"></circle>
+                <circle cx="6" cy="6" r="3"></circle>
+                <path d="M13 6h3a2 2 0 0 1 2 2v7"></path>
+                <line x1="6" y1="9" x2="6" y2="21"></line>
+              </svg>
+            </div>
+            <h3>Revisão Git e Terminal integrados</h3>
+            <p>Acompanhe alterações com <code>git diff HEAD</code> assíncrono, navegue por arquivos locais e execute comandos PowerShell diretamente no workspace.</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="card-icon">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <polyline points="4 17 10 11 4 5"></polyline>
+                <line x1="12" y1="19" x2="20" y2="19"></line>
+              </svg>
+            </div>
+            <h3>Comandos locais e modo CLI</h3>
+            <p>Os atalhos <code>/clear</code>, <code>/review</code>, <code>/diff</code> e <code>/run &lt;cmd&gt;</code> funcionam mesmo offline, além do modo direto <code>--acp-run</code> para turnos únicos.</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="card-icon">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="12" cy="12" r="5"></circle>
+                <path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2"></path>
+              </svg>
+            </div>
+            <h3>Ícones SVG e temas Escuro/Claro</h3>
+            <p>Interface em Português (Brasil) com biblioteca vetorial própria em <code>src/ui/icons.rs</code> (zero glifos quebrados) e paletas Escura e Clara com acento Tucano Laranja.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Architecture -->
+    <section class="section section-alt" id="arquitetura">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-eyebrow">Arquitetura ACP</span>
+          <h2>Comunicação direta e auditável com o Antigravity.</h2>
+          <p>O Tucano não lê credenciais internas nem realiza engenharia reversa. Toda comunicação com agentes acontece pela interface oficial <code>agy</code>.</p>
+        </div>
+
+        <div class="arch-flow" aria-label="Fluxo de comunicação do motor ACP">
+          <div class="arch-node">
+            <span class="arch-step">01</span>
+            <h3>Interface Nativa</h3>
+            <code>src/ui/* + iced 0.13.1</code>
+            <p>Renderiza chat Markdown, barra lateral, overlay de Visão Geral, histórico de navegação e painel em 5 abas.</p>
+          </div>
+
+          <div class="arch-arrow" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M5 12h14M13 5l7 7-7 7"></path></svg>
+          </div>
+
+          <div class="arch-node arch-node-accent">
+            <span class="arch-step">02</span>
+            <h3>Cliente ACP Assíncrono</h3>
+            <code>src/acp.rs + tokio + serde_json</code>
+            <p>Gerencia loop concorrente JSON-RPC 2.0 sobre <code>stdin/stdout</code>, streaming por chunk, permissões interativas e cancelamento.</p>
+          </div>
+
+          <div class="arch-arrow" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M5 12h14M13 5l7 7-7 7"></path></svg>
+          </div>
+
+          <div class="arch-node">
+            <span class="arch-step">03</span>
+            <h3>CLI Oficial Antigravity</h3>
+            <code>agy acp --stdio / models / usage</code>
+            <p>Conecta-se à assinatura Google Antigravity usando login OAuth oficial (<code>agy login</code>) e informa modelos e cota da conta.</p>
+          </div>
+        </div>
+
+        <div class="principles-bar">
+          <div class="principle-item">
+            <strong>Zero dados falsos</strong>
+            <span>Conversas, logs, diffs e passos de trabalho nunca são simulados ou preenchidos artificialmente.</span>
+          </div>
+          <div class="principle-item">
+            <strong>Aprovação interativa</strong>
+            <span><code>session/request_permission</code> apresenta perguntas e alertas de segurança antes de ações sensíveis.</span>
+          </div>
+          <div class="principle-item">
+            <strong>Fallback claro</strong>
+            <span>Se o binário <code>agy</code> não estiver instalado ou autenticado, a interface orienta o login oficial em vez de simular respostas.</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Stack & Design Tokens -->
+    <section class="section" id="stack">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-eyebrow">Código &amp; Dependências</span>
+          <h2>Stack minimalista declarada no <code>Cargo.toml</code>.</h2>
+          <p>Compilação previsível em <code>stable-x86_64-pc-windows-msvc</code> (Rust edition 2021) com seis crates diretas.</p>
+        </div>
+
+        <div class="stack-layout">
+          <div class="deps-grid">
+            <div class="dep-card">
+              <div class="dep-head">
+                <code>iced</code>
+                <span class="dep-ver">0.13.1</span>
+              </div>
+              <p>Interface gráfica desktop nativa em Rust com recursos <code>tokio</code>, <code>image</code>, <code>svg</code> e <code>advanced</code>.</p>
+            </div>
+
+            <div class="dep-card">
+              <div class="dep-head">
+                <code>tokio</code>
+                <span class="dep-ver">1</span>
+              </div>
+              <p>Runtime assíncrono para subprocessos (<code>process</code>), I/O (<code>io-util</code>), canais (<code>sync</code>) e temporizadores.</p>
+            </div>
+
+            <div class="dep-card">
+              <div class="dep-head">
+                <code>serde_json</code>
+                <span class="dep-ver">1.0</span>
+              </div>
+              <p>Serialização e leitura dos frames JSON-RPC 2.0 do protocolo ACP e respostas da CLI <code>agy</code>.</p>
+            </div>
+
+            <div class="dep-card">
+              <div class="dep-head">
+                <code>rfd</code>
+                <span class="dep-ver">0.15</span>
+              </div>
+              <p>Diálogos nativos do sistema operacional para seleção de pastas e projetos locais.</p>
+            </div>
+
+            <div class="dep-card">
+              <div class="dep-head">
+                <code>image</code>
+                <span class="dep-ver">0.25</span>
+              </div>
+              <p>Decodificação PNG para carregar e redimensionar o ícone oficial Tucano Laranja na janela.</p>
+            </div>
+
+            <div class="dep-card">
+              <div class="dep-head">
+                <code>chrono</code>
+                <span class="dep-ver">0.4</span>
+              </div>
+              <p>Registro de horários locais nas conversas e eventos executados no aplicativo.</p>
+            </div>
+          </div>
+
+          <aside class="tokens-card" aria-label="Tokens visuais de src/theme.rs">
+            <div class="tokens-head">
+              <h3>Paleta oficial de <code>src/theme.rs</code></h3>
+              <span class="tokens-hint">Alterna ao vivo com o botão de tema no topo</span>
+            </div>
+
+            <div class="swatches">
+              <div class="swatch">
+                <span class="swatch-color" style="background: var(--bg);"></span>
+                <div>
+                  <strong>bg</strong>
+                  <code data-dark="#0E0F11" data-light="#FFFFFF" class="token-hex">#0E0F11</code>
+                </div>
+              </div>
+              <div class="swatch">
+                <span class="swatch-color" style="background: var(--sidebar);"></span>
+                <div>
+                  <strong>sidebar</strong>
+                  <code data-dark="#131416" data-light="#F6F7F9" class="token-hex">#131416</code>
+                </div>
+              </div>
+              <div class="swatch">
+                <span class="swatch-color" style="background: var(--surface);"></span>
+                <div>
+                  <strong>surface</strong>
+                  <code data-dark="#17181B" data-light="#FFFFFF" class="token-hex">#17181B</code>
+                </div>
+              </div>
+              <div class="swatch">
+                <span class="swatch-color" style="background: var(--accent);"></span>
+                <div>
+                  <strong>accent</strong>
+                  <code data-dark="#F97316" data-light="#EA580C" class="token-hex">#F97316</code>
+                </div>
+              </div>
+              <div class="swatch">
+                <span class="swatch-color" style="background: var(--plus);"></span>
+                <div>
+                  <strong>plus / ok</strong>
+                  <code data-dark="#81C995" data-light="#188038" class="token-hex">#81C995</code>
+                </div>
+              </div>
+              <div class="swatch">
+                <span class="swatch-color" style="background: var(--plan-text);"></span>
+                <div>
+                  <strong>plan_text</strong>
+                  <code data-dark="#8AB4F8" data-light="#1967D2" class="token-hex">#8AB4F8</code>
+                </div>
+              </div>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <!-- Quickstart -->
+    <section class="section section-alt" id="comecar">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-eyebrow">Execução e verificação</span>
+          <h2>Comandos oficiais do repositório.</h2>
+          <p>Requer toolchain Rust (<code>stable-x86_64-pc-windows-msvc</code>) e a CLI oficial <code>agy</code> autenticada para sessões com agentes.</p>
+        </div>
+
+        <div class="commands-grid">
+          <div class="cmd-card">
+            <div class="cmd-meta">
+              <span class="cmd-step">1. Autenticação oficial</span>
+              <button type="button" class="copy-btn" data-copy="agy login" aria-label="Copiar comando agy login">
+                <svg class="icon-xs" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+                <span>Copiar</span>
+              </button>
+            </div>
+            <pre><code>agy login</code></pre>
+            <p>Conecta sua assinatura Google Antigravity pelo fluxo oficial da CLI <code>agy</code>.</p>
+          </div>
+
+          <div class="cmd-card">
+            <div class="cmd-meta">
+              <span class="cmd-step">2. Compilar e abrir o app</span>
+              <button type="button" class="copy-btn" data-copy="cargo run" aria-label="Copiar comando cargo run">
+                <svg class="icon-xs" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+                <span>Copiar</span>
+              </button>
+            </div>
+            <pre><code>cargo run</code></pre>
+            <p>Compila o binário nativo em Rust e abre a interface gráfica desktop do Tucano.</p>
+          </div>
+
+          <div class="cmd-card">
+            <div class="cmd-meta">
+              <span class="cmd-step">3. Testes unitários</span>
+              <button type="button" class="copy-btn" data-copy="cargo test" aria-label="Copiar comando cargo test">
+                <svg class="icon-xs" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+                <span>Copiar</span>
+              </button>
+            </div>
+            <pre><code>cargo test</code></pre>
+            <p>Executa a suíte de testes unitários do projeto Rust.</p>
+          </div>
+
+          <div class="cmd-card">
+            <div class="cmd-meta">
+              <span class="cmd-step">4. Verificação completa</span>
+              <button type="button" class="copy-btn" data-copy="powershell -ExecutionPolicy Bypass -File scripts/verify.ps1" aria-label="Copiar comando de verificação completa">
+                <svg class="icon-xs" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+                <span>Copiar</span>
+              </button>
+            </div>
+            <pre><code>powershell -ExecutionPolicy Bypass -File scripts/verify.ps1</code></pre>
+            <p>Roda o script oficial de guardrail e validação do projeto antes de entregas.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <img src="assets/logo.png" alt="Logo do Tucano" width="24" height="24">
+        <div>
+          <strong>Tucano</strong> <span>v0.4.0</span>
+          <p>IDE agêntico 100% Rust com motor ACP oficial do Antigravity (<code>agy</code>).</p>
+        </div>
+      </div>
+
+      <div class="footer-links">
+        <a href="#recursos">Recursos</a>
+        <a href="#arquitetura">Motor ACP</a>
+        <a href="#stack">Stack Rust</a>
+        <a href="#comecar">Comandos</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="script.js"></script>
+</body>
+</html>

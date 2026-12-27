@@ -1,0 +1,334 @@
+//! Design tokens extracted from the public Antigravity UI references
+//! (antigravity.google simulator + docs screenshots), with Tucano orange as accent.
+
+use iced::widget::{button, container, rule, scrollable, text_input};
+use iced::{font, Border, Color, Font, Shadow, Theme, Vector};
+
+pub const MONO: Font = Font::MONOSPACE;
+pub const MEDIUM: Font = Font {
+    weight: font::Weight::Medium,
+    ..Font::DEFAULT
+};
+pub const SEMIBOLD: Font = Font {
+    weight: font::Weight::Semibold,
+    ..Font::DEFAULT
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThemeMode {
+    Dark,
+    Light,
+}
+
+impl ThemeMode {
+    pub fn iced(self) -> Theme {
+        match self {
+            Self::Dark => Theme::Dark,
+            Self::Light => Theme::Light,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Palette {
+    pub bg: Color,
+    pub sidebar: Color,
+    pub panel: Color,
+    pub surface: Color,
+    pub hover: Color,
+    pub pill: Color,
+    pub border: Color,
+    pub hairline: Color,
+    pub text: Color,
+    pub text_2: Color,
+    pub muted: Color,
+    pub code_bg: Color,
+    pub code_text: Color,
+    pub badge_bg: Color,
+    pub badge_text: Color,
+    pub plus: Color,
+    pub minus: Color,
+    pub add_bg: Color,
+    pub del_bg: Color,
+    pub ok_bg: Color,
+    pub ok_border: Color,
+    pub ok: Color,
+    pub minus_bg: Color,
+    pub minus_border: Color,
+    pub plan_bg: Color,
+    pub plan_text: Color,
+    pub accent: Color,
+    pub accent_hover: Color,
+    pub on_accent: Color,
+}
+
+fn hex(rgb: u32) -> Color {
+    Color::from_rgb8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
+}
+
+impl Palette {
+    pub fn of(mode: ThemeMode) -> Self {
+        match mode {
+            ThemeMode::Dark => Self {
+                bg: hex(0x0E0F11),
+                sidebar: hex(0x131416),
+                panel: hex(0x101113),
+                surface: hex(0x17181B),
+                hover: hex(0x1E1F23),
+                pill: hex(0x242529),
+                border: hex(0x2A2B30),
+                hairline: hex(0x1F2024),
+                text: hex(0xE8EAED),
+                text_2: hex(0xC4C7C5),
+                muted: hex(0x9AA0A6),
+                code_bg: hex(0x1F2126),
+                code_text: hex(0xC3CEE0),
+                badge_bg: hex(0x3A3112),
+                badge_text: hex(0xF6C945),
+                plus: hex(0x81C995),
+                minus: hex(0xF28B82),
+                add_bg: hex(0x12301C),
+                del_bg: hex(0x3D1214),
+                ok_bg: hex(0x0F2415),
+                ok_border: hex(0x1D4027),
+                ok: hex(0x81C995),
+                minus_bg: hex(0x3D1214),
+                minus_border: hex(0x5E2124),
+                plan_bg: hex(0x1B2A40),
+                plan_text: hex(0x8AB4F8),
+                accent: hex(0xF97316),
+                accent_hover: hex(0xFB923C),
+                on_accent: hex(0xFFFFFF),
+            },
+            ThemeMode::Light => Self {
+                bg: hex(0xFFFFFF),
+                sidebar: hex(0xF6F7F9),
+                panel: hex(0xFAFBFC),
+                surface: hex(0xFFFFFF),
+                hover: hex(0xF1F3F4),
+                pill: hex(0xE9EBEF),
+                border: hex(0xE2E5E9),
+                hairline: hex(0xECEEF1),
+                text: hex(0x1F1F1F),
+                text_2: hex(0x3C4043),
+                muted: hex(0x5F6368),
+                code_bg: hex(0xF1F3F4),
+                code_text: hex(0x3C4B63),
+                badge_bg: hex(0xFDF3D1),
+                badge_text: hex(0x9A6700),
+                plus: hex(0x188038),
+                minus: hex(0xD93025),
+                add_bg: hex(0xE6F4EA),
+                del_bg: hex(0xFCE8E6),
+                ok_bg: hex(0xE6F4EA),
+                ok_border: hex(0xCEEAD6),
+                ok: hex(0x188038),
+                minus_bg: hex(0xFCE8E6),
+                minus_border: hex(0xF6C7C2),
+                plan_bg: hex(0xE8F0FE),
+                plan_text: hex(0x1967D2),
+                accent: hex(0xEA580C),
+                accent_hover: hex(0xF97316),
+                on_accent: hex(0xFFFFFF),
+            },
+        }
+    }
+}
+
+fn border(color: Color, width: f32, radius: f32) -> Border {
+    Border {
+        color,
+        width,
+        radius: radius.into(),
+    }
+}
+
+// ---------- containers ----------
+
+pub fn fill(bg: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(bg.into()),
+        ..Default::default()
+    }
+}
+
+pub fn boxed(bg: Color, line: Color, radius: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(bg.into()),
+        border: border(line, 1.0, radius),
+        ..Default::default()
+    }
+}
+
+pub fn chip(bg: Color, radius: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(bg.into()),
+        border: border(Color::TRANSPARENT, 0.0, radius),
+        ..Default::default()
+    }
+}
+
+pub fn composer(p: Palette) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(p.surface.into()),
+        border: border(p.border, 1.0, 16.0),
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.18),
+            offset: Vector::new(0.0, 2.0),
+            blur_radius: 10.0,
+        },
+        ..Default::default()
+    }
+}
+
+// ---------- buttons ----------
+
+fn btn(bg: Option<Color>, text: Color, line: Color, radius: f32) -> button::Style {
+    button::Style {
+        background: bg.map(Into::into),
+        text_color: text,
+        border: border(line, if line == Color::TRANSPARENT { 0.0 } else { 1.0 }, radius),
+        shadow: Shadow::default(),
+    }
+}
+
+fn hovered(status: button::Status) -> bool {
+    matches!(status, button::Status::Hovered | button::Status::Pressed)
+}
+
+/// Sidebar rows (New conversation, project, conversation items).
+pub fn row_btn(p: Palette, active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, s| {
+        let bg = if active {
+            Some(p.pill)
+        } else if hovered(s) {
+            Some(p.hover)
+        } else {
+            None
+        };
+        btn(bg, if active { p.text } else { p.text_2 }, Color::TRANSPARENT, 8.0)
+    }
+}
+
+/// Small borderless icon buttons (titlebar arrows, panel toggle, copy...).
+pub fn icon_btn(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, s| btn(hovered(s).then_some(p.hover), p.muted, Color::TRANSPARENT, 6.0)
+}
+
+/// Side panel tabs: active = filled pill, inactive = muted text.
+pub fn tab_btn(p: Palette, active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, s| {
+        let bg = if active {
+            Some(p.pill)
+        } else if hovered(s) {
+            Some(p.hover)
+        } else {
+            None
+        };
+        btn(bg, if active { p.text } else { p.muted }, Color::TRANSPARENT, 7.0)
+    }
+}
+
+/// Bordered dark button, e.g. "Review".
+pub fn secondary_btn(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, s| btn(Some(if hovered(s) { p.pill } else { p.hover }), p.text, p.border, 8.0)
+}
+
+/// Clickable card (artifact card in the conversation).
+pub fn card_btn(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, s| btn(Some(if hovered(s) { p.hover } else { p.surface }), p.text, p.border, 10.0)
+}
+
+/// Text-only disclosure trigger ("Trabalhou por 0.4s · 2 etapas ›").
+pub fn bare_btn(_p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, _| btn(None, Color::TRANSPARENT, Color::TRANSPARENT, 0.0)
+}
+
+/// Composer selectors (model / mode).
+pub fn selector_btn(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, s| btn(hovered(s).then_some(p.hover), p.text, Color::TRANSPARENT, 8.0)
+}
+
+/// Circular send button.
+pub fn send_btn(p: Palette, enabled: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, s| {
+        if enabled {
+            btn(
+                Some(if hovered(s) { p.accent_hover } else { p.accent }),
+                p.on_accent,
+                Color::TRANSPARENT,
+                999.0,
+            )
+        } else {
+            btn(Some(p.pill), p.muted, p.border, 999.0)
+        }
+    }
+}
+
+pub fn primary_btn(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, s| {
+        btn(
+            Some(if hovered(s) { p.accent_hover } else { p.accent }),
+            p.on_accent,
+            Color::TRANSPARENT,
+            8.0,
+        )
+    }
+}
+
+// ---------- inputs ----------
+
+/// Borderless input living inside the composer / terminal card.
+pub fn bare_input(p: Palette) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
+    move |_, _| text_input::Style {
+        background: Color::TRANSPARENT.into(),
+        border: border(Color::TRANSPARENT, 0.0, 0.0),
+        icon: p.muted,
+        placeholder: p.muted,
+        value: p.text,
+        selection: Color { a: 0.35, ..p.accent },
+    }
+}
+
+pub fn search_input(p: Palette) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
+    move |_, s| text_input::Style {
+        background: p.surface.into(),
+        border: border(
+            if matches!(s, text_input::Status::Focused) {
+                p.muted
+            } else {
+                p.border
+            },
+            1.0,
+            8.0,
+        ),
+        icon: p.muted,
+        placeholder: p.muted,
+        value: p.text,
+        selection: Color { a: 0.35, ..p.accent },
+    }
+}
+
+// ---------- misc ----------
+
+pub fn hairline(p: Palette) -> impl Fn(&Theme) -> rule::Style {
+    move |_| rule::Style {
+        color: p.hairline,
+        width: 1,
+        radius: 0.0.into(),
+        fill_mode: rule::FillMode::Full,
+    }
+}
+
+pub fn thin_scroll(p: Palette) -> impl Fn(&Theme, scrollable::Status) -> scrollable::Style {
+    move |theme, status| {
+        let mut s = scrollable::default(theme, status);
+        s.vertical_rail.background = None;
+        s.vertical_rail.border = border(Color::TRANSPARENT, 0.0, 4.0);
+        s.vertical_rail.scroller.color = p.border;
+        s.vertical_rail.scroller.border = border(Color::TRANSPARENT, 0.0, 4.0);
+        s.horizontal_rail.background = None;
+        s.horizontal_rail.scroller.color = p.border;
+        s
+    }
+}

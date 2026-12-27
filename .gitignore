@@ -1,0 +1,13 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+*.pdb
+
+# Runtime logs & OS metadata
+debug.log
+.DS_Store
+Thumbs.db
+
+# Subprojects (JS/Vite)
+node_modules/
+dist/

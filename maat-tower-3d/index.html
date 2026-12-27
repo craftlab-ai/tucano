@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>EDIFÍCIO MAAT — Torre Arquitetônica 3D de 10 Andares</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="game-canvas"></canvas>
+
+      <!-- Tela Inicial sobre o 3D ao vivo -->
+      <section id="title-screen" class="overlay-screen">
+        <div class="title-card">
+          <div class="title-eyebrow">EXPERIÊNCIA ARQUITETÔNICA INTERATIVA 3D</div>
+          <h1 class="title-main">EDIFÍCIO <span>MAAT</span></h1>
+          <p class="title-sub">
+            Dez andares singulares suspensos entre concreto esculpido, cerâmica ondulada e o eixo dourado do equilíbrio.
+            Percorra o prédio, opere mecanismos em cada pavimento e restaure a harmonia de Maat do átrio à coroa solar.
+          </p>
+          <div class="title-pillars">
+            <div class="pillar">
+              <strong>10 Andares Únicos</strong>
+              <span>Do espelho d'água ao farol solar, nenhuma planta se repete.</span>
+            </div>
+            <div class="pillar">
+              <strong>Exploração + Maquete</strong>
+              <span>Alterne entre caminhar lá dentro e abrir o corte arquitetônico 3D.</span>
+            </div>
+            <div class="pillar">
+              <strong>10 Rituais de Equilíbrio</strong>
+              <span>Prismas ópticos, balanças, comportas, engrenagens e acústica.</span>
+            </div>
+          </div>
+          <div class="title-actions">
+            <button id="btn-start-game" class="btn-primary">Entrar no Edifício</button>
+            <button id="btn-start-diorama" class="btn-secondary">Explorar Maquete 3D</button>
+          </div>
+          <div class="title-controls-hint">
+            <span>WASD Mover</span>
+            <span>Mouse / Q R Câmera</span>
+            <span>E Interagir</span>
+            <span>TAB Maquete / Explorar</span>
+            <span>C Corte Frontal</span>
+            <span>1-0 Andares</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- HUD Principal -->
+      <div id="hud" class="hud hidden">
+        <!-- Topo Esquerdo: Andar atual e Equilíbrio de Maat -->
+        <header class="hud-top-left">
+          <div class="brand-strip">
+            <span class="brand-mark">MAAT</span>
+            <span id="hud-mode-badge" class="mode-badge">EXPLORAÇÃO</span>
+            <span id="hud-relics" class="relic-counter" title="Penas de Maat coletadas">✦ 0/10 Penas</span>
+          </div>
+
+          <div class="floor-banner">
+            <div id="hud-floor-num" class="floor-num">01</div>
+            <div class="floor-meta">
+              <div id="hud-floor-name" class="floor-name">Átrio da Soleira</div>
+              <div id="hud-floor-subtitle" class="floor-subtitle">Lobby Monumental &amp; Relógio Solar</div>
+            </div>
+            <div id="hud-floor-status" class="floor-status pending">ISFET</div>
+          </div>
+
+          <div class="objective-box">
+            <div class="objective-label">OBJETIVO DO PAVIMENTO</div>
+            <div id="hud-objective" class="objective-text">
+              Aproxime-se do Relógio Solar no centro do átrio e alinhe o ponteiro de latão com o feixe de luz.
+            </div>
+            <div id="hud-progress-detail" class="objective-detail"></div>
+          </div>
+        </header>
+
+        <!-- Topo Centro: Balança Global de Maat -->
+        <div class="hud-top-center">
+          <div class="maat-meter">
+            <div class="maat-meter-header">
+              <span>ÍNDICE DE MAAT</span>
+              <strong id="hud-maat-pct">0%</strong>
+            </div>
+            <div class="maat-bar-track">
+              <div id="hud-maat-fill" class="maat-bar-fill"></div>
+              <div id="hud-maat-needle" class="maat-needle"></div>
+            </div>
+            <div class="maat-meter-sub">
+              <span id="hud-atmosphere-label">Crepúsculo de Isfet</span>
+              <span id="hud-floors-done">0 / 10 andares equilibrados</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Direita: Corte Vertical Interativo dos 10 Andares -->
+        <aside class="hud-elevator-rail" aria-label="Mapa vertical dos 10 andares">
+          <div class="rail-header">
+            <span>TORRE</span>
+            <small id="hud-elev-pos">ELV 01</small>
+          </div>
+          <div id="floor-rail-list" class="rail-list"></div>
+        </aside>
+
+        <!-- Mensagem Toast / Feedback -->
+        <div id="toast-banner" class="toast-banner hidden"></div>
+
+        <!-- Prompt de Interação no centro inferior -->
+        <div id="interact-prompt" class="interact-prompt hidden">
+          <span class="key-cap">E</span>
+          <span id="interact-text">Interagir</span>
+        </div>
+
+        <!-- Barra de Controles Inferior -->
+        <footer class="hud-bottom-bar">
+          <div class="action-buttons">
+            <button id="btn-toggle-mode" class="hud-btn" title="Alternar entre Exploração e Maquete (TAB)">
+              <span class="btn-key">TAB</span>
+              <span id="lbl-toggle-mode">Modo Maquete</span>
+            </button>
+            <button id="btn-toggle-cutaway" class="hud-btn" title="Abrir/Fechar corte frontal da fachada (C)">
+              <span class="btn-key">C</span>
+              <span id="lbl-toggle-cutaway">Corte Frontal</span>
+            </button>
+            <button id="btn-toggle-fp" class="hud-btn" title="Alternar 3ª / 1ª Pessoa (V)">
+              <span class="btn-key">V</span>
+              <span id="lbl-toggle-fp">3ª Pessoa</span>
+            </button>
+            <button id="btn-call-elev" class="hud-btn" title="Chamar Elevador Panorâmico (F)">
+              <span class="btn-key">F</span>
+              <span>Elevador</span>
+            </button>
+            <button id="btn-toggle-audio" class="hud-btn" title="Ativar/Silenciar Áudio (M)">
+              <span class="btn-key">M</span>
+              <span id="lbl-toggle-audio">Som: ON</span>
+            </button>
+            <button id="btn-toggle-help" class="hud-btn" title="Guia dos 10 Andares (H)">
+              <span class="btn-key">H</span>
+              <span>Guia</span>
+            </button>
+          </div>
+          <div class="controls-strip">
+            <span><strong>WASD</strong> Andar</span>
+            <span><strong>SHIFT</strong> Correr</span>
+            <span><strong>ESPAÇO</strong> Pular</span>
+            <span><strong>ARRASTAR MOUSE / Q R</strong> Câmera</span>
+            <span><strong>E / CLIQUE</strong> Operar Mecanismo</span>
+          </div>
+        </footer>
+      </div>
+
+      <!-- Modal Guia Arquitetônico -->
+      <section id="help-modal" class="modal-backdrop hidden">
+        <div class="modal-card">
+          <div class="modal-header">
+            <div>
+              <div class="title-eyebrow">MANUAL DO ARQUITETO-GUARDIÃO</div>
+              <h2>Os 10 Pavimentos do Edifício MAAT</h2>
+            </div>
+            <button id="btn-close-help" class="btn-icon" aria-label="Fechar">✕</button>
+          </div>
+          <div id="help-floors-grid" class="help-floors-grid"></div>
+          <div class="modal-footer">
+            <span>Dica: No Modo Maquete (TAB), clique em qualquer pavimento na barra lateral ou diretamente no prédio para visitar, e use C para abrir a fachada.</span>
+            <button id="btn-close-help-2" class="btn-primary small">Voltar ao Edifício</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Modal de Vitória (Maat Pleno) -->
+      <section id="victory-modal" class="modal-backdrop hidden">
+        <div class="modal-card victory-card">
+          <div class="title-eyebrow">HARMONIA RESTAURADA • 100% MAAT</div>
+          <h2>A Coroa Solar Despertou</h2>
+          <p>
+            Todos os 10 andares do Edifício MAAT vibram em equilíbrio perfeito. O Eixo Central se alinhou,
+            o rio reflete a aurora dourada e o Farol da Pena ilumina o horizonte.
+          </p>
+          <div class="victory-stats">
+            <div><strong id="vic-time">00:00</strong><span>Tempo</span></div>
+            <div><strong id="vic-relics">0 / 10</strong><span>Penas de Maat</span></div>
+            <div><strong>10 / 10</strong><span>Andares Restaurados</span></div>
+          </div>
+          <div class="title-actions">
+            <button id="btn-victory-diorama" class="btn-primary">Admirar Torre em Maquete</button>
+            <button id="btn-victory-continue" class="btn-secondary">Continuar Explorando</button>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
