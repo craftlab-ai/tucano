@@ -6,6 +6,7 @@
 mod acp;
 mod agy;
 mod lsp;
+mod mcp;
 mod model;
 mod pty;
 mod search;

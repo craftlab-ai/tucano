@@ -1,12 +1,15 @@
 use std::path::PathBuf;
 
-use iced::widget::{button, column, container, horizontal_space, row, scrollable, text};
+use iced::widget::{button, column, container, horizontal_space, row, scrollable, text, text_input};
 use iced::{Alignment, Element, Length};
 
 use crate::lsp::LspKind;
 use crate::model::Page;
 use crate::state::{Message, TucanoApp};
-use crate::theme::{boxed, chip, primary_btn, secondary_btn, thin_scroll, Palette, MEDIUM, MONO, SEMIBOLD};
+use crate::theme::{
+    boxed, chip, primary_btn, search_input, secondary_btn, thin_scroll, Palette, MEDIUM, MONO,
+    SEMIBOLD,
+};
 
 pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
     let content: Element<'a, Message> = match app.page {
@@ -221,6 +224,7 @@ fn settings_page<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         .width(Length::Fill)
         .style(boxed(p.surface, p.border, 12.0)),
         lsp_settings_card(app, p),
+        mcp_settings_card(app, p),
     ]
     .spacing(14)
     .into()
@@ -284,6 +288,261 @@ fn lsp_settings_card<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message>
     .width(Length::Fill)
     .style(boxed(p.surface, p.border, 12.0))
     .into()
+}
+
+fn mcp_settings_card<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
+    let mut body = column![
+        row![
+            column![
+                text("Servidores MCP (Model Context Protocol)")
+                    .size(14)
+                    .font(MEDIUM)
+                    .color(p.text),
+                text("Conecte ferramentas externas locais (Stdio) ou remotas (HTTP) às sessões ACP.")
+                    .size(12.5)
+                    .color(p.muted),
+            ]
+            .spacing(3),
+            horizontal_space(),
+            container(
+                text(if app.acp_mcp_capabilities.http {
+                    "Stdio + HTTP"
+                } else {
+                    "Stdio"
+                })
+                .size(10.5)
+                .color(p.ok),
+            )
+            .padding([3, 8])
+            .style(chip(p.ok_bg, 999.0)),
+            button(text("+ Adicionar").size(12))
+                .padding([6, 12])
+                .style(primary_btn(p))
+                .on_press(Message::OpenNewMcpForm),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    ]
+    .spacing(10);
+
+    if app.mcp_servers.is_empty() && !app.mcp_form_open {
+        body = body.push(
+            text("Nenhum servidor MCP configurado no Tucano. Servidores já configurados no `agy` continuam disponíveis automaticamente.")
+                .size(12)
+                .color(p.muted),
+        );
+    } else if !app.mcp_servers.is_empty() {
+        let mut list = column![].spacing(6);
+        for srv in &app.mcp_servers {
+            let unsupported_http = !srv.is_supported_by(app.acp_mcp_capabilities);
+            let status_label = if !srv.enabled {
+                "Inativo"
+            } else if unsupported_http {
+                "HTTP indisponível"
+            } else {
+                "Ativo"
+            };
+            let status_color = if !srv.enabled {
+                p.muted
+            } else if unsupported_http {
+                p.plan_text
+            } else {
+                p.ok
+            };
+            let status_bg = if !srv.enabled {
+                p.hover
+            } else if unsupported_http {
+                p.plan_bg
+            } else {
+                p.ok_bg
+            };
+
+            list = list.push(
+                container(
+                    row![
+                        column![
+                            row![
+                                text(&srv.name).size(12.5).font(MEDIUM).color(p.text),
+                                container(
+                                    text(srv.transport_label()).size(10).font(MONO).color(p.muted),
+                                )
+                                .padding([1, 6])
+                                .style(chip(p.hover, 999.0)),
+                                container(text(status_label).size(10).color(status_color))
+                                    .padding([1, 6])
+                                    .style(chip(status_bg, 999.0)),
+                            ]
+                            .spacing(6)
+                            .align_y(Alignment::Center),
+                            text(srv.summary()).size(11.5).font(MONO).color(p.muted),
+                        ]
+                        .spacing(3)
+                        .width(Length::Fill),
+                        row![
+                            button(
+                                text(if srv.enabled { "Desativar" } else { "Ativar" }).size(11.5),
+                            )
+                            .padding([4, 9])
+                            .style(secondary_btn(p))
+                            .on_press(Message::ToggleMcpServer(srv.id)),
+                            button(text("Editar").size(11.5))
+                                .padding([4, 9])
+                                .style(secondary_btn(p))
+                                .on_press(Message::EditMcpServer(srv.id)),
+                            button(text("Remover").size(11.5))
+                                .padding([4, 9])
+                                .style(secondary_btn(p))
+                                .on_press(Message::DeleteMcpServer(srv.id)),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                )
+                .padding([10, 12])
+                .width(Length::Fill)
+                .style(boxed(p.panel, p.hairline, 8.0)),
+            );
+        }
+        body = body.push(list);
+    }
+
+    if app.mcp_form_open {
+        let form_title = if app.mcp_editing_id.is_some() {
+            "Editar servidor MCP"
+        } else {
+            "Novo servidor MCP"
+        };
+        let is_http = app.mcp_transport_is_http;
+
+        let mut form = column![
+            text(form_title).size(13).font(MEDIUM).color(p.text),
+            row![
+                text_input("Nome (ex.: filesystem, github, vercel)", &app.mcp_name_input)
+                    .size(12.5)
+                    .padding([7, 10])
+                    .style(search_input(p))
+                    .on_input(Message::McpNameChanged),
+                button(text("Stdio (local)").size(11.5))
+                    .padding([6, 10])
+                    .style(move |t, s| {
+                        if !is_http {
+                            primary_btn(p)(t, s)
+                        } else {
+                            secondary_btn(p)(t, s)
+                        }
+                    })
+                    .on_press(Message::McpTransportChanged(false)),
+                button(text("HTTP (remoto)").size(11.5))
+                    .padding([6, 10])
+                    .style(move |t, s| {
+                        if is_http {
+                            primary_btn(p)(t, s)
+                        } else {
+                            secondary_btn(p)(t, s)
+                        }
+                    })
+                    .on_press(Message::McpTransportChanged(true)),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(8);
+
+        if is_http {
+            form = form
+                .push(
+                    text_input("URL (ex.: https://mcp.exemplo.com/mcp)", &app.mcp_url_input)
+                        .size(12.5)
+                        .font(MONO)
+                        .padding([7, 10])
+                        .style(search_input(p))
+                        .on_input(Message::McpUrlChanged),
+                )
+                .push(
+                    text_input(
+                        "Cabeçalhos opcionais (ex.: Authorization=Bearer token)",
+                        &app.mcp_kv_input,
+                    )
+                    .size(12)
+                    .font(MONO)
+                    .padding([7, 10])
+                    .style(search_input(p))
+                    .on_input(Message::McpKvChanged),
+                );
+        } else {
+            form = form
+                .push(
+                    text_input("Comando executável (ex.: npx, uvx, node)", &app.mcp_command_input)
+                        .size(12.5)
+                        .font(MONO)
+                        .padding([7, 10])
+                        .style(search_input(p))
+                        .on_input(Message::McpCommandChanged),
+                )
+                .push(
+                    text_input(
+                        "Argumentos (ex.: -y @modelcontextprotocol/server-filesystem .)",
+                        &app.mcp_args_input,
+                    )
+                    .size(12)
+                    .font(MONO)
+                    .padding([7, 10])
+                    .style(search_input(p))
+                    .on_input(Message::McpArgsChanged),
+                )
+                .push(
+                    text_input(
+                        "Variáveis de ambiente opcionais (CHAVE=VALOR)",
+                        &app.mcp_kv_input,
+                    )
+                    .size(12)
+                    .font(MONO)
+                    .padding([7, 10])
+                    .style(search_input(p))
+                    .on_input(Message::McpKvChanged),
+                );
+        }
+
+        if let Some(err) = &app.mcp_error {
+            form = form.push(text(err).size(11.5).color(p.minus));
+        }
+
+        form = form.push(
+            row![
+                horizontal_space(),
+                button(text("Cancelar").size(12))
+                    .padding([6, 12])
+                    .style(secondary_btn(p))
+                    .on_press(Message::CancelMcpForm),
+                button(text("Salvar servidor").size(12))
+                    .padding([6, 12])
+                    .style(primary_btn(p))
+                    .on_press(Message::SaveMcpServer),
+            ]
+            .spacing(8),
+        );
+
+        body = body.push(
+            container(form)
+                .padding(12)
+                .width(Length::Fill)
+                .style(boxed(p.panel, p.border, 10.0)),
+        );
+    }
+
+    body = body.push(
+        text("Alterações em servidores MCP passam a valer para novas conversas ou ao reconectar a sessão ACP.")
+            .size(11.5)
+            .color(p.muted),
+    );
+
+    container(body)
+        .padding(16)
+        .width(Length::Fill)
+        .style(boxed(p.surface, p.border, 12.0))
+        .into()
 }
 
 fn file_link_card<'a>(rel: String, full: PathBuf, p: Palette) -> Element<'a, Message> {

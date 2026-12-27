@@ -28,7 +28,8 @@ Construir um aplicativo desktop 100% Rust leve e nativo no estilo do Google Anti
   - Terminal ConPTY interativo real (`src/pty.rs`, `portable-pty`) com parser ANSI SGR em Rust puro, ring buffer de 2.000 linhas, `Ctrl+C`, `Reiniciar` e `Limpar`, isolado por `cwd` (projeto ou worktree)
   - Quick Open (`Ctrl+P`) expandido (`860px`) com navegação por teclado (`↑`/`↓`/`Enter`) e preview lateral com syntax highlighting (`iced::highlighter`)
   - Cliente LSP assíncrono (`src/lsp.rs`) com framing `Content-Length`, suporte a `rust-analyzer`, `typescript-language-server` e `pyright-langserver`, painel **Problemas** no editor, botão `Corrigir` (envia diagnóstico + trecho ao agente) e toggle em Configurações
-- [x] Persistência local em JSON (`%APPDATA%\Tucano\state.json`, schema v2 retrocompatível com v0.6) com projetos, conversas, worktrees, preferências de tema/modo/modelo/LSP (`src/storage.rs`)
+- [x] Persistência local em JSON (`%APPDATA%\Tucano\state.json`, schema v2 retrocompatível com v0.6) com projetos, conversas, worktrees, servidores MCP e preferências de tema/modo/modelo/LSP (`src/storage.rs`)
+- [x] **Servidores MCP (Model Context Protocol):** gerenciamento pela página de Configurações (`src/mcp.rs`, `src/ui/pages.rs`) com suporte a transportes `Stdio` (local) e `HTTP` (remoto), detecção automática de `mcpCapabilities` no handshake `initialize` do ACP e envio dinâmico de `mcpServers` em `session/new`, `session/load` e `session/fork` (`src/acp.rs`)
 - [x] Fork de conversas com clonagem de histórico e `session/fork` ACP (botões no topo e na sidebar)
 - [x] Editor de código multi-abas com syntax highlighting (`iced::highlighter`), indicador de alteração, posição `Ln/Col`, salvar (`Ctrl+S`), envio de seleção ao chat e abertura de `.html` no navegador (`src/ui/editor.rs`)
 - [x] Árvore de arquivos recursiva expansível e busca de texto no projeto (`Ctrl+Shift+F`) (`src/search.rs`)

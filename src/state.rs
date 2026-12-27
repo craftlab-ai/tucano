@@ -24,6 +24,10 @@ use crate::lsp::{
     file_uri_to_path, find_lsp_binary, kind_for_path, language_id_for_path, path_to_file_uri,
     DiagSeverity, LspCommand, LspDiagnostic, LspEvent, LspKind, LspStatus,
 };
+use crate::mcp::{
+    format_kv_lines, join_args, parse_kv_lines, split_args, validate_server, McpCapabilities,
+    McpServerConfig, McpTransport,
+};
 use crate::model::{
     badge_for, format_diff_comments_prompt, human_size, parse_diff, read_entries, Artifact,
     ArtifactItem, ArtifactSection, AttachedImage, ChatAttachment, ChatMessage, ConvRuntime,
@@ -183,6 +187,20 @@ pub enum Message {
     ToggleEditorProblems,
     FixDiagnosticWithAgent(PathBuf, LspDiagnostic),
 
+    // MCP Servers
+    OpenNewMcpForm,
+    EditMcpServer(usize),
+    CancelMcpForm,
+    McpNameChanged(String),
+    McpTransportChanged(bool),
+    McpCommandChanged(String),
+    McpArgsChanged(String),
+    McpUrlChanged(String),
+    McpKvChanged(String),
+    SaveMcpServer,
+    ToggleMcpServer(usize),
+    DeleteMcpServer(usize),
+
     BrowserUrlChanged(String),
     OpenExternalUrl,
 }
@@ -300,6 +318,19 @@ pub struct TucanoApp {
     pub lsp_statuses: HashMap<(LspKind, PathBuf), LspStatus>,
     pub lsp_diagnostics: HashMap<PathBuf, Vec<LspDiagnostic>>,
 
+    // MCP servers (ACP)
+    pub mcp_servers: Vec<McpServerConfig>,
+    pub acp_mcp_capabilities: McpCapabilities,
+    pub mcp_form_open: bool,
+    pub mcp_editing_id: Option<usize>,
+    pub mcp_name_input: String,
+    pub mcp_transport_is_http: bool,
+    pub mcp_command_input: String,
+    pub mcp_args_input: String,
+    pub mcp_url_input: String,
+    pub mcp_kv_input: String,
+    pub mcp_error: Option<String>,
+
     pub browser_url: String,
     pub copied_msg_id: Option<usize>,
 
@@ -318,6 +349,7 @@ impl TucanoApp {
         let mut preferred_family_name: Option<String> = None;
         let mut preferred_effort: Option<String> = None;
         let mut lsp_enabled = true;
+        let mut mcp_servers: Vec<McpServerConfig> = Vec::new();
         let mut projects: Vec<Project> = Vec::new();
         let mut active_project_id: usize = 1;
         let mut conversations: Vec<Conversation> = Vec::new();
@@ -326,6 +358,7 @@ impl TucanoApp {
 
         if let Some(saved) = load_or_backup_state(&state_path) {
             lsp_enabled = saved.lsp_enabled;
+            mcp_servers = saved.mcp_servers;
             let loaded_projects: Vec<Project> = saved
                 .projects
                 .into_iter()
@@ -442,6 +475,9 @@ impl TucanoApp {
                     }
                 }
                 next_id = base_msg_id + offset + 10;
+                if let Some(max_mcp_id) = mcp_servers.iter().map(|s| s.id).max() {
+                    next_id = next_id.max(max_mcp_id + 1);
+                }
 
                 projects = loaded_projects;
                 conversations = restored_convs;
@@ -592,6 +628,17 @@ impl TucanoApp {
             lsp_tx: None,
             lsp_statuses: HashMap::new(),
             lsp_diagnostics: HashMap::new(),
+            mcp_servers,
+            acp_mcp_capabilities: McpCapabilities::default(),
+            mcp_form_open: false,
+            mcp_editing_id: None,
+            mcp_name_input: String::new(),
+            mcp_transport_is_http: false,
+            mcp_command_input: String::new(),
+            mcp_args_input: String::new(),
+            mcp_url_input: String::new(),
+            mcp_kv_input: String::new(),
+            mcp_error: None,
             browser_url: "https://antigravity.google".into(),
             copied_msg_id: None,
             state_path,
@@ -815,6 +862,7 @@ impl TucanoApp {
             selected_family_name,
             selected_effort,
             lsp_enabled: self.lsp_enabled,
+            mcp_servers: self.mcp_servers.clone(),
             projects: self
                 .projects
                 .iter()
@@ -1004,6 +1052,7 @@ impl TucanoApp {
                 model_value,
                 effort,
                 mode: self.mode,
+                mcp_servers: self.mcp_servers.clone(),
             });
             return;
         }
@@ -1015,6 +1064,7 @@ impl TucanoApp {
             model_value,
             effort,
             mode: self.mode,
+            mcp_servers: self.mcp_servers.clone(),
         });
     }
 
@@ -1565,6 +1615,7 @@ impl TucanoApp {
                         source_session_id: source_sid,
                         cwd,
                         mode: self.mode,
+                        mcp_servers: self.mcp_servers.clone(),
                     });
                 } else {
                     self.ensure_session_for_active();
@@ -2819,6 +2870,123 @@ impl TucanoApp {
                 self.page = Page::Conversation;
                 return self.handle_send_prompt();
             }
+            Message::OpenNewMcpForm => {
+                self.mcp_form_open = true;
+                self.mcp_editing_id = None;
+                self.mcp_name_input.clear();
+                self.mcp_transport_is_http = false;
+                self.mcp_command_input.clear();
+                self.mcp_args_input.clear();
+                self.mcp_url_input.clear();
+                self.mcp_kv_input.clear();
+                self.mcp_error = None;
+            }
+            Message::EditMcpServer(id) => {
+                if let Some(srv) = self.mcp_servers.iter().find(|s| s.id == id).cloned() {
+                    self.mcp_form_open = true;
+                    self.mcp_editing_id = Some(srv.id);
+                    self.mcp_name_input = srv.name;
+                    self.mcp_error = None;
+                    match srv.transport {
+                        McpTransport::Stdio { command, args, env } => {
+                            self.mcp_transport_is_http = false;
+                            self.mcp_command_input = command;
+                            self.mcp_args_input = join_args(&args);
+                            self.mcp_url_input.clear();
+                            self.mcp_kv_input = format_kv_lines(&env);
+                        }
+                        McpTransport::Http { url, headers } => {
+                            self.mcp_transport_is_http = true;
+                            self.mcp_command_input.clear();
+                            self.mcp_args_input.clear();
+                            self.mcp_url_input = url;
+                            self.mcp_kv_input = format_kv_lines(&headers);
+                        }
+                    }
+                }
+            }
+            Message::CancelMcpForm => {
+                self.mcp_form_open = false;
+                self.mcp_editing_id = None;
+                self.mcp_error = None;
+            }
+            Message::McpNameChanged(v) => {
+                self.mcp_name_input = v;
+                self.mcp_error = None;
+            }
+            Message::McpTransportChanged(is_http) => {
+                self.mcp_transport_is_http = is_http;
+                self.mcp_error = None;
+            }
+            Message::McpCommandChanged(v) => {
+                self.mcp_command_input = v;
+                self.mcp_error = None;
+            }
+            Message::McpArgsChanged(v) => {
+                self.mcp_args_input = v;
+            }
+            Message::McpUrlChanged(v) => {
+                self.mcp_url_input = v;
+                self.mcp_error = None;
+            }
+            Message::McpKvChanged(v) => {
+                self.mcp_kv_input = v;
+            }
+            Message::SaveMcpServer => {
+                let transport = if self.mcp_transport_is_http {
+                    McpTransport::Http {
+                        url: self.mcp_url_input.trim().to_string(),
+                        headers: parse_kv_lines(&self.mcp_kv_input),
+                    }
+                } else {
+                    McpTransport::Stdio {
+                        command: self.mcp_command_input.trim().to_string(),
+                        args: split_args(&self.mcp_args_input),
+                        env: parse_kv_lines(&self.mcp_kv_input),
+                    }
+                };
+                let existing_enabled = self
+                    .mcp_editing_id
+                    .and_then(|eid| self.mcp_servers.iter().find(|s| s.id == eid).map(|s| s.enabled))
+                    .unwrap_or(true);
+                let id = self.mcp_editing_id.unwrap_or_else(|| self.alloc_id());
+                let cfg = McpServerConfig {
+                    id,
+                    name: self.mcp_name_input.trim().to_string(),
+                    enabled: existing_enabled,
+                    transport,
+                };
+                if let Err(err) = validate_server(&cfg) {
+                    self.mcp_error = Some(err);
+                } else {
+                    if let Some(slot) = self.mcp_servers.iter_mut().find(|s| s.id == id) {
+                        *slot = cfg;
+                    } else {
+                        self.mcp_servers.push(cfg);
+                    }
+                    self.mcp_form_open = false;
+                    self.mcp_editing_id = None;
+                    self.mcp_error = None;
+                    self.persist_state();
+                }
+            }
+            Message::ToggleMcpServer(id) => {
+                if let Some(srv) = self.mcp_servers.iter_mut().find(|s| s.id == id) {
+                    srv.enabled = !srv.enabled;
+                    self.persist_state();
+                }
+            }
+            Message::DeleteMcpServer(id) => {
+                let before = self.mcp_servers.len();
+                self.mcp_servers.retain(|s| s.id != id);
+                if self.mcp_editing_id == Some(id) {
+                    self.mcp_form_open = false;
+                    self.mcp_editing_id = None;
+                }
+                if self.mcp_servers.len() != before {
+                    self.persist_state();
+                }
+            }
             Message::BrowserUrlChanged(u) => {
                 self.browser_url = u;
             }
@@ -2918,9 +3086,11 @@ impl TucanoApp {
                 worker_key,
                 supports_image,
                 supports_embedded_context,
+                mcp_capabilities,
             } => {
                 self.acp_supports_image = supports_image;
                 self.acp_supports_embedded_context = supports_embedded_context;
+                self.acp_mcp_capabilities = mcp_capabilities;
                 self.loaded_sessions.retain(|(wk, _)| wk != &worker_key);
                 if worker_key == MAIN_WORKER {
                     self.acp_connected = true;
@@ -4379,6 +4549,7 @@ mod tests {
             selected_family_name: Some("Gemini Neon".into()),
             selected_effort: Some("High".into()),
             lsp_enabled: true,
+            mcp_servers: Vec::new(),
             projects: vec![PersistedProject {
                 id: 7,
                 name: "Offline".into(),
@@ -4460,6 +4631,273 @@ mod tests {
 
         let unc = parse_file_uri("file://server/share/dir%201/file.rs").unwrap();
         assert_eq!(unc, PathBuf::from(r"\\server\share\dir 1\file.rs"));
+    }
+
+    #[test]
+    fn ui_clicks_navigation_toggles_and_conversation_history() {
+        let td = TestDir::new("ui_nav");
+        let mut app = test_app(&td.path);
+
+        let initial_theme = app.theme_mode;
+        let initial_sidebar = app.sidebar_open;
+        let initial_panel = app.panel_open;
+
+        let _ = app.update(Message::ToggleTheme);
+        assert_ne!(app.theme_mode, initial_theme);
+
+        let _ = app.update(Message::ToggleSidebar);
+        assert_eq!(app.sidebar_open, !initial_sidebar);
+
+        let _ = app.update(Message::TogglePanel);
+        assert_eq!(app.panel_open, !initial_panel);
+
+        let _ = app.update(Message::ToggleOverview);
+        assert!(app.overview_open);
+        let _ = app.update(Message::ToggleOverview);
+        assert!(!app.overview_open);
+
+        let _ = app.update(Message::ToggleSearch);
+        assert!(app.search_open);
+
+        let _ = app.update(Message::SetPage(Page::Settings));
+        assert_eq!(app.page, Page::Settings);
+        let _ = app.update(Message::SetPage(Page::Conversation));
+        assert_eq!(app.page, Page::Conversation);
+
+        let _ = app.update(Message::SelectTab(PanelTab::Review));
+        assert_eq!(app.panel_tab, PanelTab::Review);
+        assert!(app.panel_open);
+
+        let _ = app.update(Message::NewConversation);
+        assert_eq!(app.conversations.len(), 2);
+        let new_id = app.active_conversation_id;
+        assert_ne!(new_id, 1);
+
+        let _ = app.update(Message::NavBack);
+        assert_eq!(app.active_conversation_id, 1);
+
+        let _ = app.update(Message::NavForward);
+        assert_eq!(app.active_conversation_id, new_id);
+
+        let _ = app.update(Message::DeleteConversation(new_id));
+        assert_eq!(app.conversations.len(), 1);
+        assert_eq!(app.active_conversation_id, 1);
+    }
+
+    #[test]
+    fn ui_chat_turn_streaming_permission_and_completion() {
+        let td = TestDir::new("ui_chat_turn");
+        let mut app = test_app(&td.path);
+        app.agy_available = true;
+        app.acp_connected = true;
+        let (acp_tx, mut acp_rx) = mpsc::unbounded_channel();
+        app.acp_tx = Some(acp_tx);
+
+        let initial_mode = app.mode;
+        let _ = app.update(Message::ToggleMode);
+        assert_ne!(app.mode, initial_mode);
+
+        let _ = app.update(Message::ComposerChanged("Explique o projeto".into()));
+        assert_eq!(app.composer_input, "Explique o projeto");
+
+        let _ = app.update(Message::SendPrompt);
+        assert!(app.composer_input.is_empty());
+        assert!(app.runtimes.get(&1).unwrap().running);
+
+        // ACP session becomes ready and flushes queued prompt
+        let _ = app.update(Message::Acp(AcpEvent::SessionReady(SessionBootstrap {
+            conv_id: 1,
+            session_id: "sid-ui-1".into(),
+            models: Vec::new(),
+            tier_name: None,
+        })));
+        let mut sent_prompt = false;
+        while let Ok(cmd) = acp_rx.try_recv() {
+            if let AcpCommand::SendPrompt {
+                session_id,
+                payload,
+                ..
+            } = cmd
+            {
+                if session_id == "sid-ui-1" && payload.text == "Explique o projeto" {
+                    sent_prompt = true;
+                }
+            }
+        }
+        assert!(sent_prompt);
+
+        // Agent streams thought, text, usage, and requests permission
+        let _ = app.update(Message::Acp(AcpEvent::ThoughtDelta {
+            session_id: "sid-ui-1".into(),
+            text: "Analisando arquivos".into(),
+        }));
+        let _ = app.update(Message::Acp(AcpEvent::TextDelta {
+            session_id: "sid-ui-1".into(),
+            text: "O Tucano é um app ".into(),
+        }));
+        let _ = app.update(Message::Acp(AcpEvent::TextDelta {
+            session_id: "sid-ui-1".into(),
+            text: "em Rust.".into(),
+        }));
+        let _ = app.update(Message::Acp(AcpEvent::UsageUpdate {
+            session_id: "sid-ui-1".into(),
+            used: 1200,
+            size: 32000,
+            turn_tokens: Some(450),
+        }));
+        let _ = app.update(Message::Acp(AcpEvent::PermissionRequest {
+            worker_key: MAIN_WORKER.into(),
+            request: PendingPermission {
+                rpc_id: 42,
+                session_id: "sid-ui-1".into(),
+                title: "Executar cargo test?".into(),
+                is_question: true,
+                warning: None,
+                options: vec![PermissionOption {
+                    option_id: "allow-once".into(),
+                    name: "Permitir".into(),
+                    kind: "allow".into(),
+                    warning: None,
+                }],
+            },
+        }));
+        assert!(app.runtimes.get(&1).unwrap().pending_permission.is_some());
+
+        // User clicks permission option
+        let _ = app.update(Message::RespondPermission(42, Some("allow-once".into())));
+        assert!(app.runtimes.get(&1).unwrap().pending_permission.is_none());
+        let mut responded = false;
+        while let Ok(cmd) = acp_rx.try_recv() {
+            if let AcpCommand::ReplyPermission {
+                rpc_id: 42,
+                option_id: Some(opt),
+                ..
+            } = cmd
+            {
+                if opt == "allow-once" {
+                    responded = true;
+                }
+            }
+        }
+        assert!(responded);
+
+        // Turn finishes cleanly
+        let _ = app.update(Message::Acp(AcpEvent::TurnFinished {
+            session_id: "sid-ui-1".into(),
+            stop_reason: "end_turn".into(),
+            total_tokens: Some(450),
+            error: None,
+        }));
+        let rt = app.runtimes.get(&1).unwrap();
+        assert!(!rt.running);
+        assert_eq!(app.active_context(), (1200, 32000));
+
+        let agent_msg = app.conversations[0].messages.last().unwrap();
+        assert_eq!(agent_msg.role, Role::Agent);
+        assert!(!agent_msg.streaming);
+        assert_eq!(agent_msg.text, "O Tucano é um app em Rust.");
+        assert_eq!(
+            agent_msg.work.as_ref().unwrap().thought,
+            "Analisando arquivos"
+        );
+    }
+
+    #[test]
+    fn ui_diff_review_comment_flow_sends_prompt_to_agent() {
+        let td = TestDir::new("ui_diff_comment");
+        let mut app = test_app(&td.path);
+        app.agy_available = true;
+        app.acp_connected = true;
+        let (acp_tx, _acp_rx) = mpsc::unbounded_channel();
+        app.acp_tx = Some(acp_tx);
+        app.page = Page::Settings;
+
+        let _ = app.update(Message::OpenDiffComment {
+            file: "src/main.rs".into(),
+            line: Some(12),
+            snippet: "+let x = 1;".into(),
+        });
+        let _ = app.update(Message::DiffCommentDraftChanged(
+            "Renomear variável x".into(),
+        ));
+        let _ = app.update(Message::SaveDiffComment);
+        assert_eq!(app.diff_comments.len(), 1);
+        assert_eq!(app.diff_comments[0].body, "Renomear variável x");
+
+        let _ = app.update(Message::SendDiffCommentsToAgent);
+        assert!(app.diff_comments.is_empty());
+        assert_eq!(app.page, Page::Conversation);
+        let user_msg = app.conversations[0]
+            .messages
+            .iter()
+            .find(|m| m.role == Role::User)
+            .expect("user prompt message");
+        assert!(user_msg.text.contains("src/main.rs"));
+        assert!(user_msg.text.contains("Renomear variável x"));
+    }
+
+    #[test]
+    fn ui_mcp_server_crud_and_session_dispatch() {
+        let td = TestDir::new("ui_mcp_crud");
+        let mut app = test_app(&td.path);
+        let (acp_tx, mut acp_rx) = mpsc::unbounded_channel();
+        app.acp_tx = Some(acp_tx);
+
+        // Connected event records ACP MCP capabilities
+        let _ = app.update(Message::Acp(AcpEvent::Connected {
+            worker_key: MAIN_WORKER.into(),
+            supports_image: true,
+            supports_embedded_context: true,
+            mcp_capabilities: McpCapabilities { http: true, sse: false },
+        }));
+        assert!(app.acp_mcp_capabilities.http);
+        let _ = acp_rx.try_recv();
+
+        // Validation error when command is empty
+        let _ = app.update(Message::OpenNewMcpForm);
+        let _ = app.update(Message::McpNameChanged("filesystem".into()));
+        let _ = app.update(Message::SaveMcpServer);
+        assert!(app.mcp_error.is_some());
+        assert!(app.mcp_servers.is_empty());
+
+        // Save valid Stdio MCP server
+        let _ = app.update(Message::McpCommandChanged("npx".into()));
+        let _ = app.update(Message::McpArgsChanged(
+            "-y @modelcontextprotocol/server-filesystem .".into(),
+        ));
+        let _ = app.update(Message::McpKvChanged("NODE_ENV=production".into()));
+        let _ = app.update(Message::SaveMcpServer);
+        assert!(app.mcp_error.is_none());
+        assert!(!app.mcp_form_open);
+        assert_eq!(app.mcp_servers.len(), 1);
+        let srv_id = app.mcp_servers[0].id;
+
+        // New conversation dispatches EnsureSession with the configured MCP server
+        let _ = app.update(Message::NewConversation);
+        let cmd = acp_rx.try_recv().expect("EnsureSession command");
+        match cmd {
+            AcpCommand::EnsureSession { mcp_servers, .. } => {
+                assert_eq!(mcp_servers.len(), 1);
+                assert_eq!(mcp_servers[0].name, "filesystem");
+                assert!(mcp_servers[0].enabled);
+            }
+            other => panic!("esperava EnsureSession, recebeu {:?}", other),
+        }
+
+        // Toggle and edit existing server to HTTP
+        let _ = app.update(Message::ToggleMcpServer(srv_id));
+        assert!(!app.mcp_servers[0].enabled);
+        let _ = app.update(Message::EditMcpServer(srv_id));
+        let _ = app.update(Message::McpTransportChanged(true));
+        let _ = app.update(Message::McpUrlChanged("https://mcp.example.com".into()));
+        let _ = app.update(Message::McpKvChanged("Authorization=Bearer tok".into()));
+        let _ = app.update(Message::SaveMcpServer);
+        assert_eq!(app.mcp_servers[0].transport_label(), "HTTP");
+        assert!(!app.mcp_servers[0].enabled);
+
+        // Delete server
+        let _ = app.update(Message::DeleteMcpServer(srv_id));
+        assert!(app.mcp_servers.is_empty());
     }
 }
 

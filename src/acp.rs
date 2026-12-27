@@ -18,6 +18,7 @@ use tokio::process::ChildStdin;
 use tokio::sync::mpsc;
 
 use crate::agy::{find_agy_binary, AgyModel, AgyModelFamily};
+use crate::mcp::{build_acp_mcp_servers, McpCapabilities, McpServerConfig};
 use crate::model::{badge_for, Mode, WorkStep};
 
 #[cfg(target_os = "windows")]
@@ -93,6 +94,22 @@ pub fn parse_prompt_capabilities(init_result: &Value) -> (bool, bool) {
     (image, embedded)
 }
 
+pub fn parse_mcp_capabilities(init_result: &Value) -> McpCapabilities {
+    let agent_caps = init_result
+        .get("agentCapabilities")
+        .or_else(|| init_result.get("agent_capabilities"));
+    let Some(caps) = agent_caps.and_then(|c| {
+        c.get("mcpCapabilities")
+            .or_else(|| c.get("mcp_capabilities"))
+    }) else {
+        return McpCapabilities::default();
+    };
+    McpCapabilities {
+        http: caps.get("http").and_then(Value::as_bool).unwrap_or(false),
+        sse: caps.get("sse").and_then(Value::as_bool).unwrap_or(false),
+    }
+}
+
 pub fn build_prompt_blocks(
     payload: &PromptPayload,
     supports_image: bool,
@@ -150,6 +167,7 @@ pub enum AcpCommand {
         model_value: Option<String>,
         effort: Option<String>,
         mode: Mode,
+        mcp_servers: Vec<McpServerConfig>,
     },
     LoadSession {
         worker_key: String,
@@ -159,6 +177,7 @@ pub enum AcpCommand {
         model_value: Option<String>,
         effort: Option<String>,
         mode: Mode,
+        mcp_servers: Vec<McpServerConfig>,
     },
     ForkSession {
         worker_key: String,
@@ -166,6 +185,7 @@ pub enum AcpCommand {
         source_session_id: String,
         cwd: PathBuf,
         mode: Mode,
+        mcp_servers: Vec<McpServerConfig>,
     },
     SetConfig {
         worker_key: String,
@@ -214,6 +234,7 @@ pub enum AcpEvent {
         worker_key: String,
         supports_image: bool,
         supports_embedded_context: bool,
+        mcp_capabilities: McpCapabilities,
     },
     Reconnecting {
         worker_key: String,
@@ -275,6 +296,7 @@ enum PendingRpc {
         model_value: Option<String>,
         effort: Option<String>,
         mode: Mode,
+        mcp_servers: Vec<McpServerConfig>,
     },
     ForkSession {
         new_conv_id: usize,
@@ -477,6 +499,7 @@ async fn run_acp_worker(
         let mut initialized = false;
         let mut supports_image = false;
         let mut supports_embedded_context = false;
+        let mut mcp_capabilities = McpCapabilities::default();
 
         let init_id = next_id;
         next_id += 1;
@@ -488,7 +511,7 @@ async fn run_acp_worker(
             "params": {
                 "protocolVersion": 1,
                 "clientCapabilities": {},
-                "clientInfo": { "name": "tucano", "version": "0.7.0" }
+                "clientInfo": { "name": "tucano", "version": env!("CARGO_PKG_VERSION") }
             }
         });
         if let Err(e) = write_json(&mut stdin, &init_req).await {
@@ -545,6 +568,7 @@ async fn run_acp_worker(
                         &out,
                         supports_image,
                         supports_embedded_context,
+                        mcp_capabilities,
                     ).await;
                 }
                 line_res = lines.next_line() => {
@@ -586,7 +610,7 @@ async fn run_acp_worker(
                             .unwrap_or("Erro RPC desconhecido")
                             .to_string();
                         match kind {
-                            PendingRpc::LoadSession { conv_id, cwd, model_value, effort, mode, .. }
+                            PendingRpc::LoadSession { conv_id, cwd, model_value, effort, mode, mcp_servers, .. }
                                 if should_fallback_load_to_new(err) =>
                             {
                                 if let Err(e) = send_session_new(
@@ -598,6 +622,8 @@ async fn run_acp_worker(
                                     model_value,
                                     effort,
                                     mode,
+                                    &mcp_servers,
+                                    mcp_capabilities,
                                 ).await {
                                     let _ = out.send(AcpEvent::Error {
                                         worker_key: worker_key.clone(),
@@ -645,10 +671,12 @@ async fn run_acp_worker(
                             let (img_cap, emb_cap) = parse_prompt_capabilities(result);
                             supports_image = img_cap;
                             supports_embedded_context = emb_cap;
+                            mcp_capabilities = parse_mcp_capabilities(result);
                             let _ = out.send(AcpEvent::Connected {
                                 worker_key: worker_key.clone(),
                                 supports_image,
                                 supports_embedded_context,
+                                mcp_capabilities,
                             });
                             while let Some(queued) = pre_init_queue.pop_front() {
                                 dispatch_acp_command(
@@ -660,6 +688,7 @@ async fn run_acp_worker(
                                     &out,
                                     supports_image,
                                     supports_embedded_context,
+                                    mcp_capabilities,
                                 ).await;
                             }
                         }
@@ -833,9 +862,10 @@ async fn dispatch_acp_command(
     out: &mpsc::UnboundedSender<AcpEvent>,
     supports_image: bool,
     supports_embedded_context: bool,
+    mcp_capabilities: McpCapabilities,
 ) {
     match c {
-        AcpCommand::EnsureSession { conv_id, cwd, model_value, effort, mode, .. } => {
+        AcpCommand::EnsureSession { conv_id, cwd, model_value, effort, mode, mcp_servers, .. } => {
             if let Err(e) = send_session_new(
                 stdin,
                 next_id,
@@ -845,6 +875,8 @@ async fn dispatch_acp_command(
                 model_value,
                 effort,
                 mode,
+                &mcp_servers,
+                mcp_capabilities,
             ).await {
                 let _ = out.send(AcpEvent::Error {
                     worker_key: worker_key.to_string(),
@@ -852,9 +884,10 @@ async fn dispatch_acp_command(
                 });
             }
         }
-        AcpCommand::LoadSession { conv_id, session_id, cwd, model_value, effort, mode, .. } => {
+        AcpCommand::LoadSession { conv_id, session_id, cwd, model_value, effort, mode, mcp_servers, .. } => {
             let id = *next_id;
             *next_id += 1;
+            let mcp_json = build_acp_mcp_servers(&mcp_servers, mcp_capabilities);
             let req = json!({
                 "jsonrpc": "2.0",
                 "id": id,
@@ -862,7 +895,7 @@ async fn dispatch_acp_command(
                 "params": {
                     "sessionId": session_id,
                     "cwd": cwd.to_string_lossy(),
-                    "mcpServers": []
+                    "mcpServers": mcp_json
                 }
             });
             pending.insert(id, PendingRpc::LoadSession {
@@ -872,6 +905,7 @@ async fn dispatch_acp_command(
                 model_value,
                 effort,
                 mode,
+                mcp_servers,
             });
             if let Err(e) = write_json(stdin, &req).await {
                 pending.remove(&id);
@@ -881,9 +915,10 @@ async fn dispatch_acp_command(
                 });
             }
         }
-        AcpCommand::ForkSession { new_conv_id, source_session_id, cwd, mode, .. } => {
+        AcpCommand::ForkSession { new_conv_id, source_session_id, cwd, mode, mcp_servers, .. } => {
             let id = *next_id;
             *next_id += 1;
+            let mcp_json = build_acp_mcp_servers(&mcp_servers, mcp_capabilities);
             let req = json!({
                 "jsonrpc": "2.0",
                 "id": id,
@@ -891,7 +926,7 @@ async fn dispatch_acp_command(
                 "params": {
                     "sessionId": source_session_id,
                     "cwd": cwd.to_string_lossy(),
-                    "mcpServers": []
+                    "mcpServers": mcp_json
                 }
             });
             pending.insert(id, PendingRpc::ForkSession { new_conv_id, mode });
@@ -1013,6 +1048,8 @@ async fn send_session_new(
     model_value: Option<String>,
     effort: Option<String>,
     mode: Mode,
+    mcp_servers: &[McpServerConfig],
+    mcp_capabilities: McpCapabilities,
 ) -> Result<(), String> {
     let id = *next_id;
     *next_id += 1;
@@ -1025,13 +1062,14 @@ async fn send_session_new(
             mode,
         },
     );
+    let mcp_json = build_acp_mcp_servers(mcp_servers, mcp_capabilities);
     let req = json!({
         "jsonrpc": "2.0",
         "id": id,
         "method": "session/new",
         "params": {
             "cwd": cwd.to_string_lossy(),
-            "mcpServers": []
+            "mcpServers": mcp_json
         }
     });
     if let Err(e) = write_json(stdin, &req).await {
@@ -1151,7 +1189,7 @@ where
             "params": {
                 "protocolVersion": 1,
                 "clientCapabilities": {},
-                "clientInfo": { "name": "tucano-cli-test", "version": "0.7.0" }
+                "clientInfo": { "name": "tucano-cli-test", "version": env!("CARGO_PKG_VERSION") }
             }
         }),
     )
@@ -1940,11 +1978,23 @@ mod tests {
     fn builds_multimodal_prompt_blocks_and_parses_capabilities() {
         let init = json!({
             "agentCapabilities": {
-                "promptCapabilities": { "image": true, "embeddedContext": true }
+                "promptCapabilities": { "image": true, "embeddedContext": true },
+                "mcpCapabilities": { "http": true }
             }
         });
         assert_eq!(parse_prompt_capabilities(&init), (true, true));
         assert_eq!(parse_prompt_capabilities(&json!({})), (false, false));
+        assert_eq!(
+            parse_mcp_capabilities(&init),
+            McpCapabilities { http: true, sse: false }
+        );
+        assert_eq!(
+            parse_mcp_capabilities(&json!({
+                "agent_capabilities": { "mcp_capabilities": { "http": false, "sse": true } }
+            })),
+            McpCapabilities { http: false, sse: true }
+        );
+        assert_eq!(parse_mcp_capabilities(&json!({})), McpCapabilities::default());
 
         let payload = PromptPayload {
             text: "Explique este erro".into(),
@@ -2136,6 +2186,7 @@ mod tests {
             model_value: None,
             effort: None,
             mode: Mode::Auto,
+            mcp_servers: Vec::new(),
         });
         prune_stale_pre_init_commands(&mut queue, &ev_tx);
         assert_eq!(queue.len(), 1);

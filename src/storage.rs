@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
+use crate::mcp::{server_from_storage_json, server_to_storage_json, McpServerConfig};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PersistedMessage {
     pub role: String,
@@ -42,6 +44,7 @@ pub struct PersistedState {
     pub selected_family_name: Option<String>,
     pub selected_effort: Option<String>,
     pub lsp_enabled: bool,
+    pub mcp_servers: Vec<McpServerConfig>,
     pub projects: Vec<PersistedProject>,
     pub active_project_id: usize,
     pub conversations: Vec<PersistedConversation>,
@@ -156,6 +159,12 @@ fn state_to_json(state: &PersistedState) -> Value {
         })
         .collect();
 
+    let mcp_servers: Vec<Value> = state
+        .mcp_servers
+        .iter()
+        .map(server_to_storage_json)
+        .collect();
+
     json!({
         "version": state.version,
         "theme_mode": state.theme_mode,
@@ -163,6 +172,7 @@ fn state_to_json(state: &PersistedState) -> Value {
         "selected_family_name": state.selected_family_name,
         "selected_effort": state.selected_effort,
         "lsp_enabled": state.lsp_enabled,
+        "mcp_servers": mcp_servers,
         "projects": projects,
         "active_project_id": state.active_project_id,
         "conversations": conversations,
@@ -187,6 +197,12 @@ fn state_from_json(value: &Value) -> Result<PersistedState, String> {
         .get("lsp_enabled")
         .and_then(Value::as_bool)
         .unwrap_or(true);
+    let mut mcp_servers = Vec::new();
+    if let Some(raw_mcp) = obj.get("mcp_servers").and_then(Value::as_array) {
+        for (idx, item) in raw_mcp.iter().enumerate() {
+            mcp_servers.push(server_from_storage_json(item, idx)?);
+        }
+    }
     let active_project_id = req_usize(obj, "active_project_id")?;
     let active_conversation_id = req_usize(obj, "active_conversation_id")?;
 
@@ -251,6 +267,7 @@ fn state_from_json(value: &Value) -> Result<PersistedState, String> {
         selected_family_name,
         selected_effort,
         lsp_enabled,
+        mcp_servers,
         projects,
         active_project_id,
         conversations,
@@ -315,6 +332,33 @@ mod tests {
             selected_family_name: Some("Gemini Neon".into()),
             selected_effort: Some("High".into()),
             lsp_enabled: false,
+            mcp_servers: vec![
+                McpServerConfig {
+                    id: 1,
+                    name: "filesystem".into(),
+                    enabled: true,
+                    transport: crate::mcp::McpTransport::Stdio {
+                        command: "npx".into(),
+                        args: vec!["-y".into(), "@modelcontextprotocol/server-filesystem".into()],
+                        env: vec![crate::mcp::McpKeyValue {
+                            name: "NODE_ENV".into(),
+                            value: "production".into(),
+                        }],
+                    },
+                },
+                McpServerConfig {
+                    id: 2,
+                    name: "vercel".into(),
+                    enabled: false,
+                    transport: crate::mcp::McpTransport::Http {
+                        url: "https://mcp.vercel.com".into(),
+                        headers: vec![crate::mcp::McpKeyValue {
+                            name: "Authorization".into(),
+                            value: "Bearer test".into(),
+                        }],
+                    },
+                },
+            ],
             projects: vec![
                 PersistedProject {
                     id: 1,
@@ -416,6 +460,7 @@ mod tests {
         .expect("write legacy");
         let loaded = load_state_from(&legacy_v06).expect("load legacy v0.6");
         assert!(loaded.lsp_enabled);
+        assert!(loaded.mcp_servers.is_empty());
         assert_eq!(loaded.conversations[0].worktree_path, None);
         assert_eq!(loaded.conversations[0].worktree_branch, None);
 
