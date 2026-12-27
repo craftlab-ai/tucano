@@ -440,16 +440,30 @@ pub fn parse_diff(raw: &str) -> Vec<DiffFile> {
                 number: None,
                 text: line.to_string(),
             });
+        } else if !in_hunk && line.starts_with("rename to ") {
+            let clean = unquote_diff_path(line["rename to ".len()..].trim());
+            if !clean.is_empty() {
+                file.path = clean;
+            }
+            continue;
         } else if !in_hunk
             && (line.starts_with("+++") || line.starts_with("---") || line.starts_with("index "))
         {
-            if let Some(p) = line.strip_prefix("+++ b/") {
-                if !p.is_empty() {
-                    file.path = p.to_string();
+            if let Some(rest) = line.strip_prefix("+++ ") {
+                let clean = unquote_diff_path(rest.trim());
+                if clean != "/dev/null" {
+                    let p = clean.strip_prefix("b/").unwrap_or(&clean);
+                    if !p.is_empty() {
+                        file.path = p.to_string();
+                    }
                 }
-            } else if let Some(p) = line.strip_prefix("--- a/") {
-                if file.path.is_empty() && !p.is_empty() {
-                    file.path = p.to_string();
+            } else if let Some(rest) = line.strip_prefix("--- ") {
+                let clean = unquote_diff_path(rest.trim());
+                if clean != "/dev/null" && file.path.is_empty() {
+                    let p = clean.strip_prefix("a/").unwrap_or(&clean);
+                    if !p.is_empty() {
+                        file.path = p.to_string();
+                    }
                 }
             }
             continue;
@@ -484,7 +498,104 @@ pub fn parse_diff(raw: &str) -> Vec<DiffFile> {
     files
 }
 
+fn unquote_diff_path(s: &str) -> String {
+    let trimmed = s.trim();
+    if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
+        let inner = &trimmed[1..trimmed.len() - 1];
+        let mut bytes: Vec<u8> = Vec::with_capacity(inner.len());
+        let raw = inner.as_bytes();
+        let mut i = 0;
+        while i < raw.len() {
+            if raw[i] == b'\\' && i + 1 < raw.len() {
+                match raw[i + 1] {
+                    b'\\' => {
+                        bytes.push(b'\\');
+                        i += 2;
+                    }
+                    b'"' => {
+                        bytes.push(b'"');
+                        i += 2;
+                    }
+                    b'n' => {
+                        bytes.push(b'\n');
+                        i += 2;
+                    }
+                    b'r' => {
+                        bytes.push(b'\r');
+                        i += 2;
+                    }
+                    b't' => {
+                        bytes.push(b'\t');
+                        i += 2;
+                    }
+                    b'0'..=b'3'
+                        if i + 3 < raw.len()
+                            && (b'0'..=b'7').contains(&raw[i + 2])
+                            && (b'0'..=b'7').contains(&raw[i + 3]) =>
+                    {
+                        let val = ((raw[i + 1] - b'0') << 6)
+                            | ((raw[i + 2] - b'0') << 3)
+                            | (raw[i + 3] - b'0');
+                        bytes.push(val);
+                        i += 4;
+                    }
+                    other => {
+                        bytes.push(other);
+                        i += 2;
+                    }
+                }
+            } else {
+                bytes.push(raw[i]);
+                i += 1;
+            }
+        }
+        String::from_utf8_lossy(&bytes).into_owned()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn split_quoted_diff_git_rhs(rest: &str) -> Option<&str> {
+    let trimmed = rest.trim();
+    if trimmed.starts_with('"') {
+        let bytes = trimmed.as_bytes();
+        let mut i = 1usize;
+        while i < bytes.len() {
+            if bytes[i] == b'\\' {
+                i += 2;
+                continue;
+            }
+            if bytes[i] == b'"' {
+                let tail = trimmed[i + 1..].trim_start();
+                if !tail.is_empty() {
+                    return Some(tail);
+                }
+                return None;
+            }
+            i += 1;
+        }
+        None
+    } else if trimmed.ends_with('"') {
+        // Unquoted lhs followed by quoted rhs: e.g. a/old.rs "b/new \"x\".rs"
+        let bytes = trimmed.as_bytes();
+        let mut i = bytes.len().saturating_sub(1);
+        while i > 0 {
+            i -= 1;
+            if bytes[i] == b'"' && (i == 0 || bytes[i - 1] != b'\\') {
+                return Some(&trimmed[i..]);
+            }
+        }
+        None
+    } else {
+        None
+    }
+}
+
 fn extract_diff_git_path(rest: &str) -> String {
+    if let Some(rhs_tok) = split_quoted_diff_git_rhs(rest) {
+        let clean = unquote_diff_path(rhs_tok);
+        return clean.strip_prefix("b/").unwrap_or(&clean).to_string();
+    }
     if let Some(after_a) = rest.strip_prefix("a/") {
         for (idx, _) in after_a.match_indices(" b/") {
             let lhs = &after_a[..idx];
@@ -577,5 +688,34 @@ index 1111111..2222222 100644
         assert_eq!(files[0].added, 1);
         assert_eq!(files[0].lines.len(), 2);
         assert_eq!(files[0].lines[1].number, Some(1));
+    }
+
+    #[test]
+    fn parse_diff_handles_pure_rename_with_b_slash_and_quoted_headers() {
+        let pure_rename = "\
+diff --git a/src/old b/x.rs b/src/a b/new.rs
+similarity index 100%
+rename from src/old b/x.rs
+rename to src/a b/new.rs
+";
+        let files = parse_diff(pure_rename);
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path, "src/a b/new.rs");
+        assert!(files[0].lines.is_empty());
+
+        let quoted = "\
+diff --git \"a/src/a \\\"q\\\".rs\" \"b/src/a \\\"q\\\" b/file.rs\"
+index 1111111..2222222 100644
+--- \"a/src/a \\\"q\\\".rs\"
++++ \"b/src/a \\\"q\\\" b/file.rs\"
+@@ -1 +1 @@
+-old
++new
+";
+        let qfiles = parse_diff(quoted);
+        assert_eq!(qfiles.len(), 1);
+        assert_eq!(qfiles[0].path, "src/a \"q\" b/file.rs");
+        assert_eq!(qfiles[0].added, 1);
+        assert_eq!(qfiles[0].removed, 1);
     }
 }
