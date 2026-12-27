@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/craftlab-ai/tucano/releases/tag/v0.7.0"><img src="https://img.shields.io/badge/version-v0.7.0-orange" alt="Version v0.7.0" /></a>
+  <a href="https://github.com/craftlab-ai/tucano/releases/tag/v0.7.1"><img src="https://img.shields.io/badge/version-v0.7.1-orange" alt="Version v0.7.1" /></a>
   <img src="https://img.shields.io/badge/rust-stable-000000?logo=rust" alt="Rust stable" />
   <img src="https://img.shields.io/badge/platform-Windows%20x64-0078D4?logo=windows" alt="Windows x64" />
   <img src="https://img.shields.io/badge/ui-iced%200.13.1-blue" alt="iced 0.13.1" />
@@ -21,7 +21,7 @@
 
 O **Tucano** é um aplicativo desktop nativo para Windows focado em fluxo de trabalho agêntico real — sem dados simulados, sem leitura de tokens internos e sem engenharia reversa. Toda integração com o backend agêntico acontece via protocolo oficial **ACP** (`agy acp --stdio`, JSON-RPC 2.0) e utilitários oficiais `agy`.
 
-## Principais Recursos (`v0.7.0`)
+## Principais Recursos (`v0.7.1`)
 
 - **Motor ACP persistente e multimodal (`src/acp.rs`, `src/agy.rs`):** streaming em tempo real, cancelamento (`session/cancel`), card interativo de permissões (`session/request_permission`), anexo de imagens (`.png`/`.jpg`/`.jpeg`), colagem pela área de transferência (`Ctrl+Shift+V`), `@menções` (`@diff`, `@erros`, arquivos) e `/` comandos.
 - **Git worktrees paralelos (`src/worktree.rs`):** criação automática fora do repositório principal (`%LOCALAPPDATA%\Tucano\worktrees\...`), pool multi-worker ACP com turnos paralelos reais e ações de `Mesclar`/`Limpar`.
@@ -36,7 +36,7 @@ O **Tucano** é um aplicativo desktop nativo para Windows focado em fluxo de tra
 
 Baixe o executável pronto para Windows x64 na página de releases:
 
-- **[Tucano v0.7.0 (`tucano.exe`)](https://github.com/craftlab-ai/tucano/releases/tag/v0.7.0)**
+- **[Tucano v0.7.1 (`tucano.exe`)](https://github.com/craftlab-ai/tucano/releases/tag/v0.7.1)** — binário portátil com CRT estático (sem necessidade do Visual C++ Redistributable), ícone embutido e sem janela de console em segundo plano.
 
 > **Pré-requisitos de uso:** Windows x64, `git` e a CLI oficial [`agy`](https://antigravity.google) autenticada.
 
