@@ -7,7 +7,12 @@
 
 ## Bugs Conhecidos / Em Aberto
 
-No momento não há bugs abertos catalogados. Quando um novo problema for identificado e não for corrigido no mesmo turno, registre-o aqui usando o modelo no final do arquivo.
+### 1. Teste `consumes_extended_sgr_256_and_truecolor_without_leaking_subargs` falhando em `src/pty.rs`
+- **Data / Versão:** `2026-12-26` (`v0.7.0`, pré-existente detectado por `scripts/verify.ps1`)
+- **Sintoma:** `cargo test` falha em `src/pty.rs:569` (`left: "Texto256 TrueColor "`, `right: "Texto256"` — 50/51 passando).
+- **Causa raiz:** `apply_sgr` funciona corretamente (consome subargumentos de `38;5;31` e `38;2;0;1;32` mantendo estilo `AnsiColor::Default`), e `collapse_line` agrupa caracteres contíguos de mesmo `AnsiStyle` em um único span (`"Texto256 TrueColor "` + `"BgPlusBlue"`). O teste espera 5 spans separados (`spans[0]`, `spans[2]`, `spans[4]`) em vez dos 2 spans consolidados.
+- **Correção & arquivos:** `Em aberto` — ajustar as asserções em `src/pty.rs` (`consumes_extended_sgr_256_and_truecolor_without_leaking_subargs`) para validar os 2 spans consolidados (`spans.len() == 2`).
+- **Prevenção / teste:** Re-executar `powershell -ExecutionPolicy Bypass -File scripts/verify.ps1` após o ajuste.
 
 ---
 
