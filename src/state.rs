@@ -8,7 +8,7 @@ use base64::Engine as _;
 use chrono::{DateTime, Local};
 use iced::keyboard::{self, key::Named, Key, Modifiers};
 use iced::widget::image::Handle;
-use iced::widget::text_editor;
+use iced::widget::{text_editor, text_input};
 use iced::{Subscription, Task};
 use tokio::sync::mpsc;
 
@@ -47,6 +47,14 @@ use crate::theme::ThemeMode;
 use crate::worktree::{create_worktree, merge_worktree, remove_worktree, WorktreeInfo};
 
 pub const LOGO_BYTES: &[u8] = include_bytes!("../tucano-logo-laranja-quadrado.png");
+
+pub fn sidebar_search_input_id() -> text_input::Id {
+    text_input::Id::new("sidebar-search-input")
+}
+
+pub fn sidebar_rename_input_id() -> text_input::Id {
+    text_input::Id::new("sidebar-rename-input")
+}
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -92,6 +100,16 @@ pub enum Message {
     ForkConversation,
     DeleteConversation(usize),
     SearchChanged(String),
+    // Sidebar UX
+    ClearSearch,
+    TogglePinConversation(usize),
+    StartRenameConversation(usize),
+    RenameConversationInputChanged(String),
+    CommitRenameConversation,
+    CancelRenameConversation,
+    RequestDeleteConversation(usize),
+    CancelDeleteConversation,
+    ActivityPulseTick,
 
     // Track B — Git Worktrees
     CreateWorktreeConversation(usize, Option<String>),
@@ -305,6 +323,11 @@ pub struct TucanoApp {
     pub nav_index: usize,
 
     pub search_query: String,
+    // Sidebar UX
+    pub renaming_conversation_id: Option<usize>,
+    pub rename_conversation_input: String,
+    pub confirm_delete_conversation: Option<usize>,
+    pub activity_pulse_phase: u8,
     pub composer_input: String,
     pub composer_images: Vec<AttachedImage>,
     pub composer_mentions: Vec<MentionTarget>,
@@ -543,6 +566,8 @@ impl TucanoApp {
                             worktree_branch: wt_branch,
                             title: c.title,
                             created,
+                            updated_at: c.updated_at,
+                            pinned: c.pinned,
                             messages,
                             artifacts: Vec::new(),
                             active_artifact: None,
@@ -552,6 +577,7 @@ impl TucanoApp {
 
                 if restored_convs.is_empty() {
                     max_id += 1;
+                    let now = Local::now();
                     restored_convs.push(Conversation {
                         id: max_id,
                         project_id: active_project_id,
@@ -559,7 +585,9 @@ impl TucanoApp {
                         worktree_path: None,
                         worktree_branch: None,
                         title: "Nova conversa".into(),
-                        created: Local::now(),
+                        created: now,
+                        updated_at: Some(now.timestamp()),
+                        pinned: false,
                         messages: Vec::new(),
                         artifacts: Vec::new(),
                         active_artifact: None,
@@ -615,6 +643,7 @@ impl TucanoApp {
                 expanded: true,
             });
             active_project_id = 1;
+            let now = Local::now();
             conversations.push(Conversation {
                 id: 1,
                 project_id: 1,
@@ -622,7 +651,9 @@ impl TucanoApp {
                 worktree_path: None,
                 worktree_branch: None,
                 title: "Nova conversa".into(),
-                created: Local::now(),
+                created: now,
+                updated_at: Some(now.timestamp()),
+                pinned: false,
                 messages: Vec::new(),
                 artifacts: Vec::new(),
                 active_artifact: None,
@@ -673,6 +704,10 @@ impl TucanoApp {
             nav_history: vec![active_conversation_id],
             nav_index: 0,
             search_query: String::new(),
+            renaming_conversation_id: None,
+            rename_conversation_input: String::new(),
+            confirm_delete_conversation: None,
+            activity_pulse_phase: 0,
             composer_input: String::new(),
             composer_images: Vec::new(),
             composer_mentions: Vec::new(),
@@ -805,12 +840,19 @@ impl TucanoApp {
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
+        let pulse = if self.has_any_running_conv() {
+            iced::time::every(std::time::Duration::from_millis(450))
+                .map(|_| Message::ActivityPulseTick)
+        } else {
+            Subscription::none()
+        };
         let mut subs = vec![
             crate::acp::subscription().map(Message::Acp),
             crate::pty::subscription().map(Message::Pty),
             crate::lsp::subscription().map(Message::Lsp),
             crate::control::subscription().map(Message::Control),
             iced::time::every(std::time::Duration::from_secs(30)).map(|_| Message::SchedulerTick),
+            pulse,
             keyboard::on_key_press(handle_shortcut),
         ];
         if self.panel_dragging || self.panel_splitter_hovered {
@@ -914,6 +956,35 @@ impl TucanoApp {
 
     pub fn is_active_running(&self) -> bool {
         self.active_runtime().is_some_and(|r| r.running)
+    }
+
+    pub fn is_conv_running(&self, conv_id: usize) -> bool {
+        self.conv_runtime(conv_id).is_some_and(|r| r.running)
+            || self
+                .conversations
+                .iter()
+                .find(|c| c.id == conv_id)
+                .is_some_and(|c| c.messages.iter().any(|m| m.streaming))
+    }
+
+    pub fn has_any_running_conv(&self) -> bool {
+        self.runtimes.values().any(|r| r.running)
+            || self
+                .conversations
+                .iter()
+                .any(|c| c.messages.iter().any(|m| m.streaming))
+    }
+
+    pub fn filtered_conversations_for_project(&self, project_id: usize) -> Vec<&Conversation> {
+        let q = self.search_query.trim().to_lowercase();
+        let mut items: Vec<&Conversation> = self
+            .conversations
+            .iter()
+            .filter(|c| c.project_id == project_id)
+            .filter(|c| q.is_empty() || c.title.to_lowercase().contains(&q))
+            .collect();
+        items.sort_by(|a, b| b.pinned.cmp(&a.pinned));
+        items
     }
 
     pub fn active_context(&self) -> (u64, u64) {
@@ -1098,6 +1169,8 @@ impl TucanoApp {
                     worktree_branch: c.worktree_branch.clone(),
                     title: c.title.clone(),
                     created: c.created.to_rfc3339(),
+                    updated_at: c.updated_at,
+                    pinned: c.pinned,
                     messages: c
                         .messages
                         .iter()
@@ -1389,6 +1462,9 @@ impl TucanoApp {
         self.active_conversation_id = conv_id;
         self.page = Page::Conversation;
         self.copied_msg_id = None;
+        self.renaming_conversation_id = None;
+        self.rename_conversation_input.clear();
+        self.confirm_delete_conversation = None;
         self.close_all_overlays();
         self.confirm_discard_file = None;
         self.active_comment_target = None;
@@ -1716,6 +1792,7 @@ impl TucanoApp {
                     self.search_query.clear();
                 } else {
                     self.sidebar_open = true;
+                    return text_input::focus(sidebar_search_input_id());
                 }
             }
             Message::SetPage(page) => {
@@ -1813,6 +1890,9 @@ impl TucanoApp {
                 self.composer_input.clear();
                 self.composer_images.clear();
                 self.composer_mentions.clear();
+                self.renaming_conversation_id = None;
+                self.rename_conversation_input.clear();
+                self.confirm_delete_conversation = None;
                 self.close_all_overlays();
                 self.ensure_session_for_active();
                 self.persist_state();
@@ -1840,6 +1920,7 @@ impl TucanoApp {
                     .collect();
                 self.next_id += msg_offset + 1;
 
+                let now = Local::now();
                 let forked = Conversation {
                     id: new_conv_id,
                     project_id: src.project_id,
@@ -1847,7 +1928,9 @@ impl TucanoApp {
                     worktree_path: None,
                     worktree_branch: None,
                     title,
-                    created: Local::now(),
+                    created: now,
+                    updated_at: Some(now.timestamp()),
+                    pinned: false,
                     messages: cloned_messages,
                     artifacts: Vec::new(),
                     active_artifact: None,
@@ -1856,6 +1939,9 @@ impl TucanoApp {
                 self.active_conversation_id = new_conv_id;
                 self.push_nav(new_conv_id);
                 self.page = Page::Conversation;
+                self.renaming_conversation_id = None;
+                self.rename_conversation_input.clear();
+                self.confirm_delete_conversation = None;
                 self.close_all_overlays();
                 self.persist_state();
 
@@ -1875,12 +1961,19 @@ impl TucanoApp {
                 }
             }
             Message::DeleteConversation(conv_id) => {
-                let conv_info = self
-                    .conversations
-                    .iter()
-                    .find(|c| c.id == conv_id)
-                    .map(|c| (c.worktree_path.clone(), c.agy_conversation_id.clone()));
-                let Some((wt_path_opt, agy_sid_opt)) = conv_info else {
+                self.confirm_delete_conversation = None;
+                if self.renaming_conversation_id == Some(conv_id) {
+                    self.renaming_conversation_id = None;
+                    self.rename_conversation_input.clear();
+                }
+                let conv_info = self.conversations.iter().find(|c| c.id == conv_id).map(|c| {
+                    (
+                        c.project_id,
+                        c.worktree_path.clone(),
+                        c.agy_conversation_id.clone(),
+                    )
+                });
+                let Some((deleted_proj_id, wt_path_opt, agy_sid_opt)) = conv_info else {
                     return Task::none();
                 };
                 let removed_wt = wt_path_opt.is_some();
@@ -1918,6 +2011,7 @@ impl TucanoApp {
                 self.runtimes.remove(&conv_id);
 
                 if self.conversations.len() <= 1 {
+                    let now = Local::now();
                     if let Some(c) = self.conversations.first_mut() {
                         c.messages.clear();
                         c.artifacts.clear();
@@ -1926,6 +2020,11 @@ impl TucanoApp {
                         c.worktree_path = None;
                         c.worktree_branch = None;
                         c.title = "Nova conversa".into();
+                        c.created = now;
+                        c.updated_at = Some(now.timestamp());
+                        c.pinned = false;
+                        self.active_conversation_id = c.id;
+                        self.active_project_id = c.project_id;
                     }
                     self.confirm_discard_file = None;
                     self.active_comment_target = None;
@@ -1965,7 +2064,18 @@ impl TucanoApp {
                 self.nav_history = new_history;
 
                 if self.active_conversation_id == conv_id {
-                    if let Some(next_cid) = self.conversations.first().map(|c| c.id) {
+                    let next_cid = self
+                        .conversations
+                        .iter()
+                        .find(|c| c.project_id == deleted_proj_id && c.pinned)
+                        .or_else(|| {
+                            self.conversations
+                                .iter()
+                                .find(|c| c.project_id == deleted_proj_id)
+                        })
+                        .or_else(|| self.conversations.first())
+                        .map(|c| c.id);
+                    if let Some(next_cid) = next_cid {
                         if self.nav_history.is_empty() {
                             self.nav_history.push(next_cid);
                             self.nav_index = 0;
@@ -1999,6 +2109,7 @@ impl TucanoApp {
                         .strip_prefix("tucano/")
                         .unwrap_or(&info.branch)
                         .to_string();
+                    let now = Local::now();
                     let conv = Conversation {
                         id: conv_id,
                         project_id: proj_id,
@@ -2006,7 +2117,9 @@ impl TucanoApp {
                         worktree_path: Some(info.path.clone()),
                         worktree_branch: Some(info.branch.clone()),
                         title: format!("wt: {}", short_branch),
-                        created: Local::now(),
+                        created: now,
+                        updated_at: Some(now.timestamp()),
+                        pinned: false,
                         messages: Vec::new(),
                         artifacts: Vec::new(),
                         active_artifact: None,
@@ -2110,6 +2223,65 @@ impl TucanoApp {
             },
             Message::SearchChanged(q) => {
                 self.search_query = q;
+            }
+            Message::ClearSearch => {
+                self.search_query.clear();
+            }
+            Message::TogglePinConversation(conv_id) => {
+                if let Some(conv) = self.conversations.iter_mut().find(|c| c.id == conv_id) {
+                    conv.pinned = !conv.pinned;
+                    self.persist_state();
+                }
+            }
+            Message::StartRenameConversation(conv_id) => {
+                if let Some(title) = self
+                    .conversations
+                    .iter()
+                    .find(|c| c.id == conv_id)
+                    .map(|c| c.title.clone())
+                {
+                    self.close_all_overlays();
+                    self.confirm_delete_conversation = None;
+                    self.renaming_conversation_id = Some(conv_id);
+                    self.rename_conversation_input = title;
+                    return Task::batch([
+                        text_input::focus(sidebar_rename_input_id()),
+                        text_input::select_all(sidebar_rename_input_id()),
+                    ]);
+                }
+            }
+            Message::RenameConversationInputChanged(val) => {
+                self.rename_conversation_input = val;
+            }
+            Message::CommitRenameConversation => {
+                if let Some(conv_id) = self.renaming_conversation_id.take() {
+                    let trimmed = self.rename_conversation_input.trim().to_string();
+                    self.rename_conversation_input.clear();
+                    if !trimmed.is_empty() {
+                        if let Some(conv) = self.conversations.iter_mut().find(|c| c.id == conv_id)
+                        {
+                            conv.title = trimmed;
+                            self.persist_state();
+                        }
+                    }
+                }
+            }
+            Message::CancelRenameConversation => {
+                self.renaming_conversation_id = None;
+                self.rename_conversation_input.clear();
+            }
+            Message::RequestDeleteConversation(conv_id) => {
+                if self.conversations.iter().any(|c| c.id == conv_id) {
+                    self.renaming_conversation_id = None;
+                    self.rename_conversation_input.clear();
+                    self.confirm_delete_conversation = Some(conv_id);
+                }
+            }
+            Message::CancelDeleteConversation => {
+                self.confirm_delete_conversation = None;
+            }
+            Message::ActivityPulseTick => {
+                self.activity_pulse_phase = self.activity_pulse_phase.wrapping_add(1) % 4;
             }
             Message::ComposerChanged(v) => {
                 self.composer_input = v;
@@ -2311,6 +2483,11 @@ impl TucanoApp {
                     self.panel_dragging = false;
                     self.panel_drag_start_x = None;
                     self.panel_width = clamp_panel_width(self.panel_drag_start_width);
+                } else if self.renaming_conversation_id.is_some() {
+                    self.renaming_conversation_id = None;
+                    self.rename_conversation_input.clear();
+                } else if self.confirm_delete_conversation.is_some() {
+                    self.confirm_delete_conversation = None;
                 } else if self.confirm_close_tab.is_some() {
                     self.confirm_close_tab = None;
                 } else if self.quick_open {
@@ -2386,6 +2563,7 @@ impl TucanoApp {
                                 }
                             }
                         }
+                        conv.updated_at = Some(Local::now().timestamp());
                     }
                     self.persist_state();
                 } else if let Some(rt) = self.runtimes.get_mut(&cid) {
@@ -4120,6 +4298,9 @@ impl TucanoApp {
                         }
                     }
                 }
+                if changed {
+                    conv.updated_at = Some(Local::now().timestamp());
+                }
             }
         }
         if changed {
@@ -4395,6 +4576,9 @@ impl TucanoApp {
                     rt.running = false;
                     rt.active_agent_msg_id = None;
                     rt.pending_permission = None;
+                    if let Some(conv) = self.conversations.iter_mut().find(|c| c.id == cid) {
+                        conv.updated_at = Some(Local::now().timestamp());
+                    }
                 }
                 self.persist_state();
                 if cid_opt == Some(self.active_conversation_id) {
@@ -4441,6 +4625,7 @@ impl TucanoApp {
 
     fn create_new_conversation(&mut self, proj_id: usize) -> usize {
         let id = self.alloc_id();
+        let now = Local::now();
         let conv = Conversation {
             id,
             project_id: proj_id,
@@ -4448,7 +4633,9 @@ impl TucanoApp {
             worktree_path: None,
             worktree_branch: None,
             title: "Nova conversa".into(),
-            created: Local::now(),
+            created: now,
+            updated_at: Some(now.timestamp()),
+            pinned: false,
             messages: Vec::new(),
             artifacts: Vec::new(),
             active_artifact: None,
@@ -4487,6 +4674,8 @@ impl TucanoApp {
             worktree_branch: None,
             title: format!("[Cron] {}", task_clone.name),
             created: now,
+            updated_at: Some(now.timestamp()),
+            pinned: false,
             messages: Vec::new(),
             artifacts: Vec::new(),
             active_artifact: None,
@@ -4537,6 +4726,7 @@ impl TucanoApp {
                     conv.active_artifact = None;
                     conv.agy_conversation_id = None;
                     conv.title = "Nova conversa".into();
+                    conv.updated_at = Some(Local::now().timestamp());
                 }
                 if let Some(rt) = self.runtimes.get_mut(&cid) {
                     rt.context_used = 0;
@@ -4662,6 +4852,7 @@ impl TucanoApp {
                     created: now,
                     streaming: false,
                 });
+                conv.updated_at = Some(now.timestamp());
             }
             return Task::none();
         }
@@ -4710,6 +4901,7 @@ impl TucanoApp {
                 created: now,
                 streaming: true,
             });
+            conv.updated_at = Some(now.timestamp());
             conv.agy_conversation_id.clone()
         } else {
             None
@@ -4850,6 +5042,7 @@ impl TucanoApp {
                 created: now,
                 streaming: false,
             });
+            conv.updated_at = Some(now.timestamp());
         }
 
         self.panel_open = true;
@@ -5315,6 +5508,7 @@ mod tests {
             expanded: true,
         }];
         app.active_project_id = 1;
+        let now = Local::now();
         app.conversations = vec![Conversation {
             id: 1,
             project_id: 1,
@@ -5322,7 +5516,9 @@ mod tests {
             worktree_path: None,
             worktree_branch: None,
             title: "Conversa 1".into(),
-            created: Local::now(),
+            created: now,
+            updated_at: Some(now.timestamp()),
+            pinned: false,
             messages: Vec::new(),
             artifacts: Vec::new(),
             active_artifact: None,
@@ -5395,6 +5591,7 @@ mod tests {
         // Conversation 1 (MAIN_WORKER) streaming, then user switches to Conversation 2 (worktree)
         let wt_dir = td.path.join("wt2");
         std::fs::create_dir_all(&wt_dir).unwrap();
+        let wt_now = Local::now();
         app.conversations.push(Conversation {
             id: 2,
             project_id: 1,
@@ -5402,7 +5599,9 @@ mod tests {
             worktree_path: Some(wt_dir),
             worktree_branch: Some("tucano/wt2".into()),
             title: "WT 2".into(),
-            created: Local::now(),
+            created: wt_now,
+            updated_at: Some(wt_now.timestamp()),
+            pinned: false,
             messages: Vec::new(),
             artifacts: Vec::new(),
             active_artifact: None,
@@ -5648,6 +5847,7 @@ mod tests {
             path: p2_dir,
             expanded: false,
         });
+        let c2_now = Local::now();
         app.conversations.push(Conversation {
             id: 2,
             project_id: 2,
@@ -5655,7 +5855,9 @@ mod tests {
             worktree_path: None,
             worktree_branch: None,
             title: "Conversa 2".into(),
-            created: Local::now(),
+            created: c2_now,
+            updated_at: Some(c2_now.timestamp()),
+            pinned: false,
             messages: Vec::new(),
             artifacts: Vec::new(),
             active_artifact: None,
@@ -5739,6 +5941,8 @@ mod tests {
                 worktree_branch: None,
                 title: "Offline Conv".into(),
                 created: "2026-12-27T01:00:00Z".into(),
+                updated_at: None,
+                pinned: false,
                 messages: Vec::new(),
             }],
             active_conversation_id: 77,
@@ -6265,6 +6469,293 @@ mod tests {
 
         let (reloaded, _) = TucanoApp::from_state_path(state_path);
         assert_eq!(reloaded.panel_width, 680.0);
+    }
+
+    #[test]
+    fn sidebar_relative_time_formatting_and_updated_at_lifecycle() {
+        use crate::model::format_relative_time;
+
+        let base = 1_770_000_000i64;
+        assert_eq!(format_relative_time(base, base), "agora");
+        assert_eq!(format_relative_time(base + 30, base), "agora");
+        assert_eq!(format_relative_time(base - 300, base), "5m");
+        assert_eq!(format_relative_time(base - 7_200, base), "2h");
+        assert_eq!(format_relative_time(base - 3 * 86_400, base), "3d");
+        assert_eq!(format_relative_time(base - 400 * 86_400, base), "1a");
+
+        let td = TestDir::new("sidebar_rel_time");
+        let mut app = test_app(&td.path);
+        app.agy_available = true;
+        app.acp_connected = true;
+        let (acp_tx, _acp_rx) = mpsc::unbounded_channel();
+        app.acp_tx = Some(acp_tx);
+
+        // New conversation gets updated_at populated
+        let _ = app.update(Message::NewConversation);
+        let new_id = app.active_conversation_id;
+        assert!(app.active_conversation().unwrap().updated_at.is_some());
+
+        // Sending a new message bumps updated_at
+        let old_ts = 1_700_000_000i64;
+        app.conversations
+            .iter_mut()
+            .find(|c| c.id == new_id)
+            .unwrap()
+            .updated_at = Some(old_ts);
+        app.composer_input = "Atualizar timestamp".into();
+        let _ = app.update(Message::SendPrompt);
+        let bumped = app
+            .conversations
+            .iter()
+            .find(|c| c.id == new_id)
+            .unwrap()
+            .updated_at
+            .expect("updated_at set");
+        assert!(bumped > old_ts);
+
+        // Legacy conversation with updated_at == None falls back to message/created timestamp
+        let conv = app.conversations.iter_mut().find(|c| c.id == new_id).unwrap();
+        conv.updated_at = None;
+        let expected = conv.messages.last().unwrap().created.timestamp();
+        assert_eq!(conv.effective_updated_at(), expected);
+    }
+
+    #[test]
+    fn sidebar_pin_and_reorder_persists_to_storage() {
+        let td = TestDir::new("sidebar_pin");
+        let mut app = test_app(&td.path);
+
+        let _ = app.update(Message::NewConversation);
+        let c2 = app.active_conversation_id;
+        let _ = app.update(Message::NewConversation);
+        let c3 = app.active_conversation_id;
+
+        // Default order is newest first: [c3, c2, 1]
+        let ids_before: Vec<usize> = app
+            .filtered_conversations_for_project(1)
+            .iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(ids_before, vec![c3, c2, 1]);
+
+        // Pin oldest conversation (id=1) -> moves to the top
+        let _ = app.update(Message::TogglePinConversation(1));
+        assert!(app.conversations.iter().find(|c| c.id == 1).unwrap().pinned);
+        let ids_pinned_1: Vec<usize> = app
+            .filtered_conversations_for_project(1)
+            .iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(ids_pinned_1, vec![1, c3, c2]);
+
+        // Pin c2 as well -> both pinned ahead of unpinned c3
+        let _ = app.update(Message::TogglePinConversation(c2));
+        let ids_pinned_both: Vec<usize> = app
+            .filtered_conversations_for_project(1)
+            .iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(ids_pinned_both, vec![c2, 1, c3]);
+
+        // Unpin id=1 -> c2 stays first
+        let _ = app.update(Message::TogglePinConversation(1));
+        let ids_after_unpin: Vec<usize> = app
+            .filtered_conversations_for_project(1)
+            .iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(ids_after_unpin, vec![c2, c3, 1]);
+
+        // Verify persistence roundtrip
+        let (reloaded, _) = TucanoApp::from_state_path(app.state_path.clone());
+        assert!(reloaded.conversations.iter().find(|c| c.id == c2).unwrap().pinned);
+        assert!(!reloaded.conversations.iter().find(|c| c.id == 1).unwrap().pinned);
+        assert!(reloaded
+            .conversations
+            .iter()
+            .find(|c| c.id == c2)
+            .unwrap()
+            .updated_at
+            .is_some());
+    }
+
+    #[test]
+    fn sidebar_rename_conversation_commit_escape_and_empty_guard() {
+        let td = TestDir::new("sidebar_rename");
+        let mut app = test_app(&td.path);
+
+        // Start rename and cancel via Esc (PopupEscape)
+        let _ = app.update(Message::StartRenameConversation(1));
+        assert_eq!(app.renaming_conversation_id, Some(1));
+        assert_eq!(app.rename_conversation_input, "Conversa 1");
+        let _ = app.update(Message::RenameConversationInputChanged("Descartado".into()));
+        let _ = app.update(Message::PopupEscape);
+        assert_eq!(app.renaming_conversation_id, None);
+        assert!(app.rename_conversation_input.is_empty());
+        assert_eq!(app.conversations[0].title, "Conversa 1");
+
+        // Blank/whitespace title must not overwrite existing title
+        let _ = app.update(Message::StartRenameConversation(1));
+        let _ = app.update(Message::RenameConversationInputChanged("   ".into()));
+        let _ = app.update(Message::CommitRenameConversation);
+        assert_eq!(app.renaming_conversation_id, None);
+        assert_eq!(app.conversations[0].title, "Conversa 1");
+
+        // Valid rename trims, updates title and persists
+        let _ = app.update(Message::StartRenameConversation(1));
+        let _ = app.update(Message::RenameConversationInputChanged(
+            "  Refatoração da Sidebar  ".into(),
+        ));
+        let _ = app.update(Message::CommitRenameConversation);
+        assert_eq!(app.renaming_conversation_id, None);
+        assert_eq!(app.conversations[0].title, "Refatoração da Sidebar");
+
+        let reloaded = load_state_from(&app.state_path).expect("state saved");
+        assert_eq!(reloaded.conversations[0].title, "Refatoração da Sidebar");
+    }
+
+    #[test]
+    fn sidebar_delete_conversation_two_click_and_safe_fallback() {
+        let td = TestDir::new("sidebar_delete");
+        let mut app = test_app(&td.path);
+
+        let p2_dir = td.path.join("proj2");
+        std::fs::create_dir_all(&p2_dir).unwrap();
+        app.projects.push(Project {
+            id: 2,
+            name: "Proj2".into(),
+            path: p2_dir,
+            expanded: true,
+        });
+        let p2_conv_id = app.create_new_conversation(2);
+        let p1_conv2_id = app.create_new_conversation(1);
+        app.active_project_id = 1;
+        app.active_conversation_id = p1_conv2_id;
+
+        // First click arms confirmation; Cancel / Esc disarms without deleting
+        let _ = app.update(Message::RequestDeleteConversation(p1_conv2_id));
+        assert_eq!(app.confirm_delete_conversation, Some(p1_conv2_id));
+        assert_eq!(app.conversations.len(), 3);
+        let _ = app.update(Message::CancelDeleteConversation);
+        assert_eq!(app.confirm_delete_conversation, None);
+        assert_eq!(app.conversations.len(), 3);
+
+        // Re-arm and confirm delete -> falls back to remaining conversation in SAME project (id=1)
+        let _ = app.update(Message::RequestDeleteConversation(p1_conv2_id));
+        let _ = app.update(Message::DeleteConversation(p1_conv2_id));
+        assert_eq!(app.confirm_delete_conversation, None);
+        assert_eq!(app.conversations.len(), 2);
+        assert_eq!(app.active_conversation_id, 1);
+        assert_eq!(app.active_project_id, 1);
+
+        // Delete last conversation in project 1 -> safely falls back to project 2's conversation
+        let _ = app.update(Message::DeleteConversation(1));
+        assert_eq!(app.conversations.len(), 1);
+        assert_eq!(app.active_conversation_id, p2_conv_id);
+        assert_eq!(app.active_project_id, 2);
+
+        // Delete the ONLY remaining conversation in app -> resets safely, never leaves 0 conversations
+        app.conversations[0].title = "Última conversa".into();
+        app.conversations[0].pinned = true;
+        let _ = app.update(Message::DeleteConversation(p2_conv_id));
+        assert_eq!(app.conversations.len(), 1);
+        assert!(app.active_conversation().is_some());
+        assert_eq!(app.active_conversation().unwrap().title, "Nova conversa");
+        assert!(!app.active_conversation().unwrap().pinned);
+        assert!(app.active_conversation().unwrap().messages.is_empty());
+    }
+
+    #[test]
+    fn sidebar_filter_and_running_indicator() {
+        let td = TestDir::new("sidebar_filter_run");
+        let mut app = test_app(&td.path);
+        app.conversations[0].title = "Refatorar Auth".into();
+
+        let _ = app.update(Message::NewConversation);
+        let c2 = app.active_conversation_id;
+        app.conversations.iter_mut().find(|c| c.id == c2).unwrap().title =
+            "Corrigir Sidebar".into();
+
+        let _ = app.update(Message::NewConversation);
+        let c3 = app.active_conversation_id;
+        app.conversations.iter_mut().find(|c| c.id == c3).unwrap().title = "Auth OAuth".into();
+
+        // Pin id=1 ("Refatorar Auth")
+        let _ = app.update(Message::TogglePinConversation(1));
+
+        // Filter case-insensitive "auth" -> keeps pinned "Refatorar Auth" first, then "Auth OAuth"
+        let _ = app.update(Message::SearchChanged("  aUtH ".into()));
+        let filtered_ids: Vec<usize> = app
+            .filtered_conversations_for_project(1)
+            .iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(filtered_ids, vec![1, c3]);
+
+        // Unmatched query yields empty list
+        let _ = app.update(Message::SearchChanged("sem-correspondencia".into()));
+        assert!(app.filtered_conversations_for_project(1).is_empty());
+
+        // ClearSearch restores full list with pinned first
+        let _ = app.update(Message::ClearSearch);
+        assert!(app.search_query.is_empty());
+        let restored_ids: Vec<usize> = app
+            .filtered_conversations_for_project(1)
+            .iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(restored_ids, vec![1, c3, c2]);
+
+        // Running indicator and pulse tick
+        assert!(!app.is_conv_running(c3));
+        assert!(!app.has_any_running_conv());
+        app.runtimes.entry(c3).or_default().running = true;
+        assert!(app.is_conv_running(c3));
+        assert!(app.has_any_running_conv());
+        assert!(!app.is_conv_running(c2));
+
+        let phase0 = app.activity_pulse_phase;
+        let _ = app.update(Message::ActivityPulseTick);
+        assert_ne!(app.activity_pulse_phase, phase0);
+
+        app.runtimes.get_mut(&c3).unwrap().running = false;
+        assert!(!app.is_conv_running(c3));
+    }
+
+    #[test]
+    fn sidebar_hydrates_legacy_state_without_pinned_or_updated_at() {
+        let td = TestDir::new("sidebar_legacy_hydrate");
+        let path = td.path.join("legacy_state.json");
+        std::fs::write(
+            &path,
+            r#"{
+                "version": 1,
+                "theme_mode": "dark",
+                "mode": "auto",
+                "selected_family_name": null,
+                "selected_effort": null,
+                "projects": [{"id": 1, "name": "Tucano", "path": "C:\\Tucano", "expanded": true}],
+                "active_project_id": 1,
+                "conversations": [{
+                    "id": 42,
+                    "project_id": 1,
+                    "agy_conversation_id": null,
+                    "title": "Conversa Legada",
+                    "created": "2026-12-26T12:00:00Z",
+                    "messages": []
+                }],
+                "active_conversation_id": 42
+            }"#,
+        )
+        .unwrap();
+
+        let (app, _) = TucanoApp::from_state_path(path);
+        assert_eq!(app.conversations.len(), 1);
+        let conv = &app.conversations[0];
+        assert_eq!(conv.id, 42);
+        assert!(!conv.pinned);
+        assert_eq!(conv.updated_at, None);
+        assert!(conv.effective_updated_at() > 0);
     }
 }
 

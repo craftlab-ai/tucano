@@ -52,6 +52,8 @@ pub enum Icon {
     AlertTriangle,
     Send,
     CheckSquare,
+    Pin,
+    Edit,
 }
 
 impl Icon {
@@ -94,6 +96,8 @@ impl Icon {
             Self::AlertTriangle => cached(&ALERT_TRIANGLE, SVG_ALERT_TRIANGLE),
             Self::Send => cached(&SEND, SVG_SEND),
             Self::CheckSquare => cached(&CHECK_SQUARE, SVG_CHECK_SQUARE),
+            Self::Pin => cached(&PIN, SVG_PIN),
+            Self::Edit => cached(&EDIT, SVG_EDIT),
         }
     }
 }
@@ -139,6 +143,8 @@ static MESSAGE_SQUARE: OnceLock<Handle> = OnceLock::new();
 static ALERT_TRIANGLE: OnceLock<Handle> = OnceLock::new();
 static SEND: OnceLock<Handle> = OnceLock::new();
 static CHECK_SQUARE: OnceLock<Handle> = OnceLock::new();
+static PIN: OnceLock<Handle> = OnceLock::new();
+static EDIT: OnceLock<Handle> = OnceLock::new();
 
 const SVG_PANEL_LEFT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg>"##;
 const SVG_PANEL_RIGHT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/></svg>"##;
@@ -177,3 +183,5 @@ const SVG_MESSAGE_SQUARE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" v
 const SVG_ALERT_TRIANGLE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" x2="12" y1="9" y2="13"/><line x1="12" x2="12.01" y1="17" y2="17"/></svg>"##;
 const SVG_SEND: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>"##;
 const SVG_CHECK_SQUARE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="m9 12 2 2 4-4"/></svg>"##;
+const SVG_PIN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>"##;
+const SVG_EDIT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/></svg>"##;

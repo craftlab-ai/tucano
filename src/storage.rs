@@ -26,6 +26,8 @@ pub struct PersistedConversation {
     pub worktree_branch: Option<String>,
     pub title: String,
     pub created: String,
+    pub updated_at: Option<i64>,
+    pub pinned: bool,
     pub messages: Vec<PersistedMessage>,
 }
 
@@ -168,6 +170,8 @@ fn state_to_json(state: &PersistedState) -> Value {
                 "worktree_branch": c.worktree_branch,
                 "title": c.title,
                 "created": c.created,
+                "updated_at": c.updated_at,
+                "pinned": c.pinned,
                 "messages": messages,
             })
         })
@@ -288,6 +292,8 @@ fn state_from_json(value: &Value) -> Result<PersistedState, String> {
             worktree_branch: opt_string(c, "worktree_branch")?,
             title: req_string(c, "title")?,
             created: req_string(c, "created")?,
+            updated_at: opt_i64(c, "updated_at")?,
+            pinned: opt_bool(c, "pinned", false)?,
             messages,
         });
     }
@@ -339,6 +345,29 @@ fn req_bool(obj: &serde_json::Map<String, Value>, key: &str) -> Result<bool, Str
     obj.get(key)
         .and_then(Value::as_bool)
         .ok_or_else(|| format!("Campo obrigatório '{}' ausente ou não é booleano.", key))
+}
+
+fn opt_i64(obj: &serde_json::Map<String, Value>, key: &str) -> Result<Option<i64>, String> {
+    match obj.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => n
+            .as_i64()
+            .map(Some)
+            .ok_or_else(|| format!("Campo opcional '{}' deve ser inteiro i64.", key)),
+        Some(_) => Err(format!("Campo opcional '{}' deve ser inteiro ou null.", key)),
+    }
+}
+
+fn opt_bool(
+    obj: &serde_json::Map<String, Value>,
+    key: &str,
+    default: bool,
+) -> Result<bool, String> {
+    match obj.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(format!("Campo opcional '{}' deve ser booleano ou null.", key)),
+    }
 }
 
 #[cfg(test)]
@@ -430,6 +459,8 @@ mod tests {
                 worktree_branch: Some("tucano/feat-a".into()),
                 title: "Implementar persistência".into(),
                 created: "2026-12-27T01:00:00Z".into(),
+                updated_at: Some(1_766_797_212),
+                pinned: true,
                 messages: vec![
                     PersistedMessage {
                         role: "user".into(),
@@ -513,6 +544,65 @@ mod tests {
         assert!(loaded.scheduled_tasks.is_empty());
         assert_eq!(loaded.conversations[0].worktree_path, None);
         assert_eq!(loaded.conversations[0].worktree_branch, None);
+        assert_eq!(loaded.conversations[0].updated_at, None);
+        assert!(!loaded.conversations[0].pinned);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn loads_v2_state_without_pinned_or_updated_at_fields() {
+        let dir = unique_temp_dir("compat_v2_sidebar");
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let path = dir.join("state_v2_old.json");
+        fs::write(
+            &path,
+            r#"{
+                "version": 2,
+                "theme_mode": "dark",
+                "mode": "auto",
+                "selected_family_name": null,
+                "selected_effort": null,
+                "lsp_enabled": true,
+                "mcp_servers": [],
+                "scheduled_tasks": [],
+                "projects": [{"id": 1, "name": "Tucano", "path": "C:\\Tucano", "expanded": true}],
+                "active_project_id": 1,
+                "conversations": [
+                    {
+                        "id": 1,
+                        "project_id": 1,
+                        "agy_conversation_id": null,
+                        "worktree_path": null,
+                        "worktree_branch": null,
+                        "title": "Sem novos campos",
+                        "created": "2026-12-27T10:00:00Z",
+                        "messages": []
+                    },
+                    {
+                        "id": 2,
+                        "project_id": 1,
+                        "agy_conversation_id": null,
+                        "worktree_path": null,
+                        "worktree_branch": null,
+                        "title": "Campos nulos",
+                        "created": "2026-12-27T11:00:00Z",
+                        "updated_at": null,
+                        "pinned": null,
+                        "messages": []
+                    }
+                ],
+                "active_conversation_id": 1
+            }"#,
+        )
+        .expect("write v2 compat state");
+
+        let loaded = load_state_from(&path).expect("load v2 without pinned/updated_at");
+        assert_eq!(loaded.conversations.len(), 2);
+        assert_eq!(loaded.conversations[0].updated_at, None);
+        assert!(!loaded.conversations[0].pinned);
+        assert_eq!(loaded.conversations[1].updated_at, None);
+        assert!(!loaded.conversations[1].pinned);
 
         let _ = fs::remove_dir_all(&dir);
     }

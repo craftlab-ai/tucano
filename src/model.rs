@@ -283,9 +283,40 @@ pub struct Conversation {
     pub worktree_branch: Option<String>,
     pub title: String,
     pub created: DateTime<Local>,
+    pub updated_at: Option<i64>,
+    pub pinned: bool,
     pub messages: Vec<ChatMessage>,
     pub artifacts: Vec<Artifact>,
     pub active_artifact: Option<usize>,
+}
+
+impl Conversation {
+    /// Returns the most accurate epoch-second timestamp for relative time display,
+    /// falling back to the last message or creation timestamp for legacy conversations.
+    pub fn effective_updated_at(&self) -> i64 {
+        self.updated_at.unwrap_or_else(|| {
+            self.messages
+                .last()
+                .map(|m| m.created.timestamp())
+                .unwrap_or_else(|| self.created.timestamp())
+        })
+    }
+}
+
+/// Formats an epoch-second timestamp as a compact Portuguese relative label (`agora`, `5m`, `2h`, `3d`, `1a`).
+pub fn format_relative_time(timestamp_secs: i64, now_secs: i64) -> String {
+    let diff = now_secs.saturating_sub(timestamp_secs);
+    if diff < 60 {
+        "agora".into()
+    } else if diff < 3_600 {
+        format!("{}m", diff / 60)
+    } else if diff < 86_400 {
+        format!("{}h", diff / 3_600)
+    } else if diff < 365 * 86_400 {
+        format!("{}d", diff / 86_400)
+    } else {
+        format!("{}a", diff / (365 * 86_400))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -717,5 +748,22 @@ index 1111111..2222222 100644
         assert_eq!(qfiles[0].path, "src/a \"q\" b/file.rs");
         assert_eq!(qfiles[0].added, 1);
         assert_eq!(qfiles[0].removed, 1);
+    }
+
+    #[test]
+    fn format_relative_time_covers_compact_ptbr_buckets() {
+        let now = 1_760_000_000i64;
+        assert_eq!(format_relative_time(now + 120, now), "agora");
+        assert_eq!(format_relative_time(now, now), "agora");
+        assert_eq!(format_relative_time(now - 59, now), "agora");
+        assert_eq!(format_relative_time(now - 60, now), "1m");
+        assert_eq!(format_relative_time(now - 5 * 60, now), "5m");
+        assert_eq!(format_relative_time(now - 59 * 60 - 59, now), "59m");
+        assert_eq!(format_relative_time(now - 3_600, now), "1h");
+        assert_eq!(format_relative_time(now - 2 * 3_600 - 15, now), "2h");
+        assert_eq!(format_relative_time(now - 23 * 3_600, now), "23h");
+        assert_eq!(format_relative_time(now - 86_400, now), "1d");
+        assert_eq!(format_relative_time(now - 3 * 86_400, now), "3d");
+        assert_eq!(format_relative_time(now - 400 * 86_400, now), "1a");
     }
 }
