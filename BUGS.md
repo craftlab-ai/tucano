@@ -62,6 +62,20 @@ No momento não há bugs abertos catalogados. Quando um novo problema for identi
 - **Correção & arquivos:** Separados os casos de teste por linha em `src/pty.rs` (incluindo cobertura para a forma `38:2::0:1:32` com dois-pontos) validando 1 span exato por linha.
 - **Prevenção / teste:** Validado com `powershell -ExecutionPolicy Bypass -File scripts/verify.ps1` (52/52 testes passando sem warnings).
 
+### 8. Overflow horizontal na toolbar do Editor (P0)
+- **Data / Versão:** `2026-12-28` (`v0.10.0`)
+- **Sintoma:** Com o painel lateral em largura padrão (`520px`), os botões de ação do Editor (`Salvar`, `Definição`, `Hover`, `Completar`, `Renomear`, `Enviar seleção`, `Navegador`, indicador `Ln/Col`) ultrapassavam a largura disponível e ficavam cortados/truncados.
+- **Causa raiz:** Todos os controles da toolbar estavam em uma única `row!` horizontal rígida sem quebra de linha nem compactação por faixa.
+- **Correção & arquivos:** Reestruturada a toolbar do Editor em `src/ui/editor.rs` com layout responsivo em duas faixas compactas e splitter redimensionável do painel lateral em `src/ui/mod.rs` / `src/state.rs` (`panel_width` clampado em `360..=920px` e persistido em `src/storage.rs`).
+- **Prevenção / teste:** Testes unitários de redimensionamento/clamp/persistência (`panel_splitter_drag_resizes_clamps_and_persists`) em `src/state.rs` e verificação visual no release.
+
+### 9. Vazamento do painel lateral (Editor/Revisão/Terminal/Navegador) em páginas de sistema (P0)
+- **Data / Versão:** `2026-12-28` (`v0.10.0`)
+- **Sintoma:** Ao navegar para `Configurações`, `Automações` ou `Customizações`, o painel lateral da conversa permanecia visível ocupando metade da tela e comprimindo o conteúdo da página de sistema.
+- **Causa raiz:** A renderização do painel lateral checava apenas `self.panel_open` sem restringir à página ativa `Page::Conversation`.
+- **Correção & arquivos:** Criado `TucanoApp::shows_artifact_pane(&self)` (`self.panel_open && matches!(self.page, Page::Conversation)`) em `src/state.rs`, aplicado no layout em `src/ui/mod.rs` e garantida a troca automática para `Page::Conversation` ao abrir um arquivo em `open_file_in_editor`.
+- **Prevenção / teste:** Teste unitário `artifact_pane_hidden_on_system_pages_and_restored_on_conversation` em `src/state.rs`.
+
 ---
 
 ## Armadilhas Técnicas (Pitfalls) — Não Regredir
