@@ -7,6 +7,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
+use chrono::{DateTime, Utc};
+
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -31,6 +33,191 @@ pub struct AgyQuota {
     pub window: String,
     pub remaining: String,
     pub resets_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuotaStatus {
+    /// Percentual restante normalizado em `0..=100`.
+    Percentage(u8),
+    /// Cota desabilitada pela assinatura ou provedor.
+    Disabled,
+    /// Formato não reconhecido (fallback seguro preservando o texto original).
+    Unknown(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuotaLevel {
+    /// >= 60% restante (saudável / verde)
+    Healthy,
+    /// 35%..=59% restante (atenção / alerta suave)
+    Moderate,
+    /// 15%..=34% restante (alerta / accent)
+    Warning,
+    /// 0%..=14% restante (crítico / vermelho)
+    Critical,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FormattedQuota {
+    pub label: String,
+    pub status: QuotaStatus,
+    pub reset_label: Option<String>,
+    pub raw_fallback: String,
+}
+
+impl FormattedQuota {
+    pub fn level(&self) -> Option<QuotaLevel> {
+        match self.status {
+            QuotaStatus::Percentage(pct) => Some(quota_level_for_pct(pct)),
+            QuotaStatus::Disabled | QuotaStatus::Unknown(_) => None,
+        }
+    }
+}
+
+pub fn quota_level_for_pct(pct: u8) -> QuotaLevel {
+    match pct {
+        60..=100 => QuotaLevel::Healthy,
+        35..=59 => QuotaLevel::Moderate,
+        15..=34 => QuotaLevel::Warning,
+        _ => QuotaLevel::Critical,
+    }
+}
+
+pub fn format_quota_label(bucket: &str, window: &str) -> String {
+    let b_trim = bucket.trim();
+    let b_lower = b_trim.to_ascii_lowercase();
+    let bucket_pt = if b_lower.contains("claude") && b_lower.contains("gpt") {
+        "Claude / GPT"
+    } else if b_lower.contains("gemini") {
+        "Gemini"
+    } else if b_lower.contains("claude") {
+        "Claude"
+    } else if b_lower.contains("gpt") || b_lower.contains("openai") {
+        "GPT"
+    } else {
+        b_trim
+    };
+
+    let w_trim = window.trim();
+    let w_lower = w_trim.to_ascii_lowercase();
+    let window_pt = if w_lower.contains("weekly") || w_lower.contains("week") {
+        "Semanal"
+    } else if w_lower.contains("five hour")
+        || w_lower.contains("5 hour")
+        || w_lower.contains("5-hour")
+        || w_lower == "5h"
+        || w_lower.contains("5h ")
+    {
+        "Janela 5h"
+    } else if w_lower.contains("daily") || w_lower.contains("24 hour") || w_lower.contains("24h") {
+        "Diária"
+    } else if w_lower.contains("hourly") || w_lower.contains("1 hour") || w_lower.contains("one hour")
+    {
+        "Por hora"
+    } else if w_lower.contains("monthly") || w_lower.contains("month") {
+        "Mensal"
+    } else {
+        w_trim
+    };
+
+    match (bucket_pt.is_empty(), window_pt.is_empty()) {
+        (false, false) => format!("{} · {}", bucket_pt, window_pt),
+        (false, true) => bucket_pt.to_string(),
+        (true, false) => window_pt.to_string(),
+        (true, true) => "Cota".to_string(),
+    }
+}
+
+pub fn parse_quota_status(remaining: &str) -> QuotaStatus {
+    let s = remaining.trim();
+    if s.eq_ignore_ascii_case("disabled")
+        || s.eq_ignore_ascii_case("desabilitado")
+        || s.eq_ignore_ascii_case("desabilitada")
+        || s.eq_ignore_ascii_case("desativado")
+    {
+        return QuotaStatus::Disabled;
+    }
+
+    if let Some(num_str) = s.strip_suffix('%') {
+        let num_str = num_str.trim();
+        if let Ok(pct) = num_str.parse::<u16>() {
+            return QuotaStatus::Percentage(pct.min(100) as u8);
+        }
+        if let Ok(pct) = num_str.parse::<f32>() {
+            if pct.is_finite() && pct >= 0.0 {
+                return QuotaStatus::Percentage((pct.round() as u32).min(100) as u8);
+            }
+        }
+    }
+
+    QuotaStatus::Unknown(s.to_string())
+}
+
+fn strip_reset_prefix(s: &str) -> &str {
+    match s.get(..6) {
+        Some(prefix) if prefix.eq_ignore_ascii_case("reset ") => s[6..].trim(),
+        _ => s,
+    }
+}
+
+pub fn format_reset_remaining(resets_at: &str, now: DateTime<Utc>) -> Option<String> {
+    let raw = resets_at.trim();
+    if raw.is_empty() {
+        return None;
+    }
+
+    let cleaned = raw.trim_matches(|c| c == '(' || c == ')').trim();
+    let iso = strip_reset_prefix(cleaned);
+
+    match DateTime::parse_from_rfc3339(iso) {
+        Ok(dt) => {
+            let target = dt.with_timezone(&Utc);
+            let secs = (target - now).num_seconds();
+            if secs <= 0 {
+                return Some("Reinicia em breve".to_string());
+            }
+            let days = secs / 86_400;
+            let hours = (secs % 86_400) / 3_600;
+            let mins = (secs % 3_600) / 60;
+
+            let text = if days > 0 {
+                if hours > 0 {
+                    format!("Reinicia em {}d {}h", days, hours)
+                } else {
+                    format!("Reinicia em {}d", days)
+                }
+            } else if hours > 0 {
+                if mins > 0 {
+                    format!("Reinicia em {}h {}m", hours, mins)
+                } else {
+                    format!("Reinicia em {}h", hours)
+                }
+            } else if mins > 0 {
+                format!("Reinicia em {}m", mins)
+            } else {
+                "Reinicia em <1m".to_string()
+            };
+            Some(text)
+        }
+        Err(_) => Some(format!("Reinício: {}", raw)),
+    }
+}
+
+pub fn format_quota(quota: &AgyQuota, now: DateTime<Utc>) -> FormattedQuota {
+    let raw_fallback = if quota.resets_at.trim().is_empty() {
+        format!("{} — {}: {}", quota.bucket, quota.window, quota.remaining)
+    } else {
+        format!(
+            "{} — {}: {} (reset {})",
+            quota.bucket, quota.window, quota.remaining, quota.resets_at
+        )
+    };
+    FormattedQuota {
+        label: format_quota_label(&quota.bucket, &quota.window),
+        status: parse_quota_status(&quota.remaining),
+        reset_label: format_reset_remaining(&quota.resets_at, now),
+        raw_fallback,
+    }
 }
 
 pub fn effort_label_pt(effort: &str) -> &'static str {
@@ -141,24 +328,60 @@ pub fn parse_models(raw: &str) -> Vec<AgyModelFamily> {
     families
 }
 
-pub fn parse_usage(raw: &str) -> Vec<AgyQuota> {
-    let mut out = Vec::new();
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || !trimmed.contains('\t') {
-            continue;
-        }
+pub fn parse_usage_line(line: &str) -> Option<AgyQuota> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    if trimmed.contains('\t') {
         let cols: Vec<&str> = trimmed.split('\t').map(str::trim).collect();
         if cols.len() >= 3 && !cols[0].is_empty() {
-            out.push(AgyQuota {
+            return Some(AgyQuota {
                 bucket: cols[0].to_string(),
                 window: cols[1].to_string(),
                 remaining: cols[2].to_string(),
                 resets_at: cols.get(3).copied().unwrap_or("").to_string(),
             });
         }
+        return None;
     }
-    out
+
+    // Fallback para linhas textuais (ex.: "Gemini Models - Weekly Limit Remaining: 63% (reset 2027-01-02T22:08:10Z)")
+    let (bucket, rest) = trimmed
+        .split_once(" — ")
+        .or_else(|| trimmed.split_once(" - "))?;
+    let (window, value_part) = rest.split_once(": ")?;
+    let bucket = bucket.trim();
+    let window = window.trim();
+    let value_part = value_part.trim();
+    if bucket.is_empty() || window.is_empty() || value_part.is_empty() {
+        return None;
+    }
+
+    let (remaining, resets_at) = if let Some(idx) = value_part.find('(') {
+        let rem = value_part[..idx].trim();
+        let paren = value_part[idx..].trim().trim_matches(|c| c == '(' || c == ')').trim();
+        let reset_val = strip_reset_prefix(paren);
+        (rem, reset_val)
+    } else {
+        (value_part, "")
+    };
+
+    if matches!(parse_quota_status(remaining), QuotaStatus::Unknown(_)) {
+        return None;
+    }
+
+    Some(AgyQuota {
+        bucket: bucket.to_string(),
+        window: window.to_string(),
+        remaining: remaining.to_string(),
+        resets_at: resets_at.to_string(),
+    })
+}
+
+pub fn parse_usage(raw: &str) -> Vec<AgyQuota> {
+    raw.lines().filter_map(parse_usage_line).collect()
 }
 
 fn apply_hidden_window(cmd: &mut tokio::process::Command) {
@@ -401,5 +624,124 @@ Claude and GPT models\tFive Hour Limit Remaining\tdisabled\t
         let err_models_failed =
             interpret_models_output(false, "id\tlabel", "falha de rede").unwrap_err();
         assert_eq!(err_models_failed, "falha de rede");
+    }
+
+    #[test]
+    fn formats_known_quotas_in_pt_br_with_levels_and_humanized_reset() {
+        let now = DateTime::parse_from_rfc3339("2026-12-28T03:08:10Z")
+            .unwrap()
+            .with_timezone(&Utc);
+
+        let weekly = AgyQuota {
+            bucket: "Gemini Models".into(),
+            window: "Weekly Limit Remaining".into(),
+            remaining: "63%".into(),
+            resets_at: "2027-01-02T22:08:10Z".into(),
+        };
+        let fw = format_quota(&weekly, now);
+        assert_eq!(fw.label, "Gemini · Semanal");
+        assert_eq!(fw.status, QuotaStatus::Percentage(63));
+        assert_eq!(fw.level(), Some(QuotaLevel::Healthy));
+        assert_eq!(fw.reset_label.as_deref(), Some("Reinicia em 5d 19h"));
+
+        let five_h = AgyQuota {
+            bucket: "Gemini Models".into(),
+            window: "Five Hour Limit Remaining".into(),
+            remaining: "42%".into(),
+            resets_at: "reset 2026-12-28T07:38:10Z".into(),
+        };
+        let f5 = format_quota(&five_h, now);
+        assert_eq!(f5.label, "Gemini · Janela 5h");
+        assert_eq!(f5.status, QuotaStatus::Percentage(42));
+        assert_eq!(f5.level(), Some(QuotaLevel::Moderate));
+        assert_eq!(f5.reset_label.as_deref(), Some("Reinicia em 4h 30m"));
+
+        let warning = AgyQuota {
+            bucket: "Claude and GPT models".into(),
+            window: "Weekly Limit Remaining".into(),
+            remaining: "20%".into(),
+            resets_at: "2026-12-28T03:25:10Z".into(),
+        };
+        let fwarn = format_quota(&warning, now);
+        assert_eq!(fwarn.label, "Claude / GPT · Semanal");
+        assert_eq!(fwarn.status, QuotaStatus::Percentage(20));
+        assert_eq!(fwarn.level(), Some(QuotaLevel::Warning));
+        assert_eq!(fwarn.reset_label.as_deref(), Some("Reinicia em 17m"));
+
+        let critical = AgyQuota {
+            bucket: "Claude and GPT models".into(),
+            window: "Weekly Limit Remaining".into(),
+            remaining: "0%".into(),
+            resets_at: "2026-12-28T03:08:00Z".into(),
+        };
+        let fcrit = format_quota(&critical, now);
+        assert_eq!(fcrit.status, QuotaStatus::Percentage(0));
+        assert_eq!(fcrit.level(), Some(QuotaLevel::Critical));
+        assert_eq!(fcrit.reset_label.as_deref(), Some("Reinicia em breve"));
+    }
+
+    #[test]
+    fn formats_disabled_and_unknown_fallback_safely() {
+        let now = DateTime::parse_from_rfc3339("2026-12-28T03:08:10Z")
+            .unwrap()
+            .with_timezone(&Utc);
+
+        let disabled = AgyQuota {
+            bucket: "Claude and GPT models".into(),
+            window: "Five Hour Limit Remaining".into(),
+            remaining: "disabled".into(),
+            resets_at: String::new(),
+        };
+        let fdis = format_quota(&disabled, now);
+        assert_eq!(fdis.label, "Claude / GPT · Janela 5h");
+        assert_eq!(fdis.status, QuotaStatus::Disabled);
+        assert_eq!(fdis.level(), None);
+        assert_eq!(fdis.reset_label, None);
+
+        let unknown = AgyQuota {
+            bucket: "Experimental Pool".into(),
+            window: "Burst Window".into(),
+            remaining: "unlimited".into(),
+            resets_at: "next-cycle".into(),
+        };
+        let funk = format_quota(&unknown, now);
+        assert_eq!(funk.label, "Experimental Pool · Burst Window");
+        assert_eq!(funk.status, QuotaStatus::Unknown("unlimited".into()));
+        assert_eq!(funk.level(), None);
+        assert_eq!(funk.reset_label.as_deref(), Some("Reinício: next-cycle"));
+        assert_eq!(
+            funk.raw_fallback,
+            "Experimental Pool — Burst Window: unlimited (reset next-cycle)"
+        );
+
+        // Negative percentage must not wrap/panic; falls back safely to Unknown
+        assert_eq!(
+            parse_quota_status("-5%"),
+            QuotaStatus::Unknown("-5%".into())
+        );
+        // >100% clamps cleanly to 100
+        assert_eq!(parse_quota_status("125%"), QuotaStatus::Percentage(100));
+        // Multi-byte UTF-8 around byte index 6 must not panic in reset prefix check
+        assert_eq!(
+            format_reset_remaining("aééé próximo", now).as_deref(),
+            Some("Reinício: aééé próximo")
+        );
+    }
+
+    #[test]
+    fn parses_dashed_text_usage_line_fallback() {
+        let raw = "\
+Gemini Models - Weekly Limit Remaining: 63% (reset 2027-01-02T22:08:10Z)
+Claude and GPT models — Five Hour Limit Remaining: disabled
+Erro: sessão expirada
+";
+        let quotas = parse_usage(raw);
+        assert_eq!(quotas.len(), 2);
+        assert_eq!(quotas[0].bucket, "Gemini Models");
+        assert_eq!(quotas[0].window, "Weekly Limit Remaining");
+        assert_eq!(quotas[0].remaining, "63%");
+        assert_eq!(quotas[0].resets_at, "2027-01-02T22:08:10Z");
+        assert_eq!(quotas[1].remaining, "disabled");
+        assert_eq!(quotas[1].resets_at, "");
     }
 }

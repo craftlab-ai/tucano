@@ -1,15 +1,22 @@
 use std::path::PathBuf;
 
-use iced::widget::{button, column, container, horizontal_space, row, scrollable, text, text_input};
-use iced::{Alignment, Element, Length};
+use iced::widget::{
+    button, column, container, horizontal_space, progress_bar, row, scrollable, text, text_input,
+};
+use iced::{Alignment, Border, Element, Length};
 
+use crate::agy::{format_quota, QuotaLevel, QuotaStatus};
 use crate::lsp::LspKind;
 use crate::model::Page;
-use crate::state::{Message, TucanoApp};
-use crate::theme::{
-    bare_input, boxed, chip, primary_btn, search_input, secondary_btn, thin_scroll, Palette, MEDIUM,
-    MONO, SEMIBOLD,
+use crate::state::{
+    filter_customizations, CustomizationFilter, CustomizationItem, CustomizationKind,
+    CustomizationScope, Message, TucanoApp,
 };
+use crate::theme::{
+    bare_input, boxed, chip, primary_btn, search_input, secondary_btn, tab_btn, thin_scroll,
+    Palette, MEDIUM, MONO, SEMIBOLD,
+};
+use crate::ui::icons::{icon, Icon};
 
 pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
     let content: Element<'a, Message> = match app.page {
@@ -20,7 +27,7 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
     };
 
     scrollable(
-        container(container(content).max_width(760).width(Length::Fill))
+        container(container(content).max_width(820).width(Length::Fill))
             .width(Length::Fill)
             .center_x(Length::Fill)
             .padding(28),
@@ -231,7 +238,17 @@ fn automations_page<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> 
 }
 
 fn customizations_page<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
-    let docs = &app.cached_customization_docs;
+    let all_docs = &app.cached_customization_docs;
+    let total_count = all_docs.len();
+    let project_count = all_docs
+        .iter()
+        .filter(|d| d.scope == CustomizationScope::Project)
+        .count();
+    let global_count = all_docs
+        .iter()
+        .filter(|d| d.scope == CustomizationScope::Global)
+        .count();
+    let visible = filter_customizations(all_docs, app.customization_filter, &app.customization_search);
 
     let header_actions = row![
         text("Customizações (Skills, Rules e Instruções)")
@@ -239,23 +256,76 @@ fn customizations_page<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Messag
             .font(SEMIBOLD)
             .color(p.text),
         horizontal_space(),
-        button(text("+ Nova Skill").size(12))
-            .padding([5, 11])
-            .style(primary_btn(p))
-            .on_press(Message::ToggleSkillForm),
-        button(text("AGENTS.md").size(12))
-            .padding([5, 10])
-            .style(secondary_btn(p))
-            .on_press(Message::CreateAgentsMdFile),
+        button(
+            text("+ Nova Skill")
+                .size(12)
+                .wrapping(text::Wrapping::None)
+        )
+        .padding([5, 11])
+        .style(primary_btn(p))
+        .on_press(Message::ToggleSkillForm),
+        button(
+            text("AGENTS.md")
+                .size(12)
+                .wrapping(text::Wrapping::None)
+        )
+        .padding([5, 10])
+        .style(secondary_btn(p))
+        .on_press(Message::CreateAgentsMdFile),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
 
+    let filter_btn = |label: String, target: CustomizationFilter| {
+        let active = app.customization_filter == target;
+        button(
+            text(label)
+                .size(12)
+                .font(if active { MEDIUM } else { iced::Font::DEFAULT })
+                .wrapping(text::Wrapping::None),
+        )
+        .padding([5, 11])
+        .style(tab_btn(p, active))
+        .on_press(Message::SetCustomizationFilter(target))
+    };
+
+    let mut filter_bar = row![
+        container(
+            row![
+                filter_btn(format!("Todas ({})", total_count), CustomizationFilter::All),
+                filter_btn(format!("Projeto ({})", project_count), CustomizationFilter::Project),
+                filter_btn(format!("Globais ({})", global_count), CustomizationFilter::Global),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
+        )
+        .padding(3)
+        .style(boxed(p.panel, p.hairline, 9.0)),
+        text_input("Filtrar por nome, caminho ou descrição...", &app.customization_search)
+            .on_input(Message::CustomizationSearchChanged)
+            .padding([6, 10])
+            .size(12)
+            .width(Length::Fill)
+            .style(search_input(p)),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center);
+
+    if !app.customization_search.is_empty() {
+        filter_bar = filter_bar.push(
+            button(text("Limpar").size(11.5).wrapping(text::Wrapping::None))
+                .padding([5, 9])
+                .style(secondary_btn(p))
+                .on_press(Message::CustomizationSearchChanged(String::new())),
+        );
+    }
+
     let mut col = column![
         header_actions,
-        text("Gerencie skills (.agents/skills/*/SKILL.md) e regras do workspace ativo:")
+        text("Gerencie skills e regras do workspace ativo e dos diretórios globais do usuário.")
             .size(13)
             .color(p.muted),
+        filter_bar,
     ]
     .spacing(10);
 
@@ -306,47 +376,138 @@ fn customizations_page<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Messag
         col = col.push(form);
     }
 
-    if docs.is_empty() {
+    if visible.is_empty() {
+        let empty_msg = if !app.customization_search.trim().is_empty() {
+            "Nenhuma customização corresponde ao filtro digitado."
+        } else {
+            match app.customization_filter {
+                CustomizationFilter::Project => {
+                    "Nenhuma skill ou regra local encontrada no projeto ativo. Crie uma com '+ Nova Skill' ou alterne para 'Globais'."
+                }
+                CustomizationFilter::Global => {
+                    "Nenhuma skill ou regra global encontrada em ~/.gemini ou ~/.agents."
+                }
+                CustomizationFilter::All => {
+                    "Nenhum arquivo AGENTS.md, GEMINI.md, CLAUDE.md ou skill encontrado no projeto ou no escopo global."
+                }
+            }
+        };
         col = col.push(
-            container(
-                text("Nenhum arquivo AGENTS.md, GEMINI.md, CLAUDE.md ou pasta de skills encontrado neste projeto.")
-                    .size(12.5)
-                    .color(p.muted),
-            )
-            .padding(14)
-            .width(Length::Fill)
-            .style(boxed(p.surface, p.border, 10.0)),
+            container(text(empty_msg).size(12.5).color(p.muted))
+                .padding(14)
+                .width(Length::Fill)
+                .style(boxed(p.surface, p.border, 10.0)),
         );
+    } else if app.customization_filter == CustomizationFilter::All {
+        let proj_visible: Vec<&CustomizationItem> = visible
+            .iter()
+            .copied()
+            .filter(|i| i.scope == CustomizationScope::Project)
+            .collect();
+        let glob_visible: Vec<&CustomizationItem> = visible
+            .iter()
+            .copied()
+            .filter(|i| i.scope == CustomizationScope::Global)
+            .collect();
+
+        if !proj_visible.is_empty() {
+            col = col.push(
+                text(format!("Projeto ativo ({})", proj_visible.len()))
+                    .size(12.5)
+                    .font(SEMIBOLD)
+                    .color(p.muted),
+            );
+            for item in proj_visible {
+                col = col.push(customization_card(item, p));
+            }
+        }
+        if !glob_visible.is_empty() {
+            col = col.push(
+                text(format!("Globais do usuário ({})", glob_visible.len()))
+                    .size(12.5)
+                    .font(SEMIBOLD)
+                    .color(p.muted),
+            );
+            for item in glob_visible {
+                col = col.push(customization_card(item, p));
+            }
+        }
     } else {
-        for (rel, full) in docs {
-            let card = container(
-                row![
-                    column![
-                        text(rel).size(13).font(MEDIUM).color(p.text),
-                        text(full.display().to_string()).size(11).font(MONO).color(p.muted),
-                    ]
-                    .spacing(2)
-                    .width(Length::Fill),
-                    button(text("Usar no chat").size(11.5))
-                        .padding([4, 9])
-                        .style(secondary_btn(p))
-                        .on_press(Message::UseCustomizationInChat(rel.clone())),
-                    button(text("Editar").size(11.5))
-                        .padding([4, 9])
-                        .style(secondary_btn(p))
-                        .on_press(Message::OpenFile(full.clone())),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            )
-            .padding([10, 12])
-            .width(Length::Fill)
-            .style(boxed(p.surface, p.border, 10.0));
-            col = col.push(card);
+        for item in visible {
+            col = col.push(customization_card(item, p));
         }
     }
 
     col.into()
+}
+
+fn customization_card<'a>(item: &'a CustomizationItem, p: Palette) -> Element<'a, Message> {
+    let (scope_label, scope_bg, scope_fg) = match item.scope {
+        CustomizationScope::Project => ("Projeto", p.ok_bg, p.ok),
+        CustomizationScope::Global => ("Global", p.plan_bg, p.plan_text),
+    };
+    let (kind_label, kind_icon, icon_color) = match item.kind {
+        CustomizationKind::Skill => ("Skill", Icon::Sparkle, p.accent),
+        CustomizationKind::Rule => ("Regra", Icon::FileText, p.muted),
+    };
+    let chat_ref = match item.scope {
+        CustomizationScope::Project => item.label.clone(),
+        CustomizationScope::Global => item.path.display().to_string(),
+    };
+
+    let mut info = column![
+        row![
+            icon(kind_icon, 13.5, icon_color),
+            text(&item.name).size(13).font(SEMIBOLD).color(p.text),
+            container(text(scope_label).size(10.5).color(scope_fg))
+                .padding([1, 7])
+                .style(chip(scope_bg, 999.0)),
+            container(text(kind_label).size(10.5).color(p.muted))
+                .padding([1, 7])
+                .style(chip(p.hover, 999.0)),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+    ]
+    .spacing(3)
+    .width(Length::Fill);
+
+    if let Some(desc) = &item.description {
+        info = info.push(text(desc).size(12).color(p.text_2));
+    }
+    info = info.push(text(&item.label).size(11).font(MONO).color(p.muted));
+
+    container(
+        row![
+            info,
+            row![
+                button(
+                    text("Abrir no Editor")
+                        .size(11.5)
+                        .wrapping(text::Wrapping::None)
+                )
+                .padding([5, 10])
+                .style(secondary_btn(p))
+                .on_press(Message::OpenFile(item.path.clone())),
+                button(
+                    text("Usar no chat")
+                        .size(11.5)
+                        .wrapping(text::Wrapping::None)
+                )
+                .padding([5, 10])
+                .style(secondary_btn(p))
+                .on_press(Message::UseCustomizationInChat(chat_ref)),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+    )
+    .padding([10, 12])
+    .width(Length::Fill)
+    .style(boxed(p.surface, p.border, 10.0))
+    .into()
 }
 
 fn settings_page<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
@@ -368,24 +529,21 @@ fn settings_page<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         ("agy ausente", p.minus)
     };
 
-    let mut quota_col = column![].spacing(4);
+    let mut quota_col = column![].spacing(8);
     if app.agy_quotas.is_empty() {
-        quota_col = quota_col.push(
-            text("Nenhuma cota carregada ainda. Clique em 'Atualizar modelos/cota' ou faça login.")
-                .size(12)
-                .color(p.muted),
-        );
+        let msg = if app.agy_loading_usage {
+            "Carregando cotas da assinatura Antigravity...".to_string()
+        } else if let Some(err) = &app.agy_usage_error {
+            format!("Cota indisponível: {}", err)
+        } else {
+            "Nenhuma cota carregada ainda. Clique em 'Atualizar modelos/cota' ou faça login."
+                .to_string()
+        };
+        quota_col = quota_col.push(text(msg).size(12).color(p.muted));
     } else {
+        let now_utc = chrono::Utc::now();
         for q in &app.agy_quotas {
-            let line = if q.resets_at.is_empty() {
-                format!("{} — {}: {}", q.bucket, q.window, q.remaining)
-            } else {
-                format!(
-                    "{} — {}: {} (reset {})",
-                    q.bucket, q.window, q.remaining, q.resets_at
-                )
-            };
-            quota_col = quota_col.push(text(line).size(12).font(MONO).color(p.text_2));
+            quota_col = quota_col.push(quota_row_card(q, now_utc, p));
         }
     }
 
@@ -479,6 +637,119 @@ fn settings_page<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
     ]
     .spacing(14)
     .into()
+}
+
+fn quota_row_card<'a>(
+    quota: &'a crate::agy::AgyQuota,
+    now_utc: chrono::DateTime<chrono::Utc>,
+    p: Palette,
+) -> Element<'a, Message> {
+    let fq = format_quota(quota, now_utc);
+
+    match fq.status {
+        QuotaStatus::Percentage(pct) => {
+            let bar_color = match fq.level() {
+                Some(QuotaLevel::Healthy) => p.ok,
+                Some(QuotaLevel::Moderate) => p.badge_text,
+                Some(QuotaLevel::Warning) => p.accent,
+                Some(QuotaLevel::Critical) | None => p.minus,
+            };
+
+            let track_bg = p.pill;
+            let bar = progress_bar(0.0..=100.0, f32::from(pct))
+                .height(7)
+                .style(move |_| progress_bar::Style {
+                    background: track_bg.into(),
+                    bar: bar_color.into(),
+                    border: Border {
+                        radius: 999.0.into(),
+                        ..Default::default()
+                    },
+                });
+
+            let mut body = column![
+                row![
+                    text(fq.label).size(12.5).font(MEDIUM).color(p.text),
+                    horizontal_space(),
+                    row![
+                        text(format!("{}%", pct))
+                            .size(13)
+                            .font(SEMIBOLD)
+                            .color(bar_color),
+                        text("restante").size(11).color(p.muted),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
+                ]
+                .align_y(Alignment::Center),
+                bar,
+            ]
+            .spacing(6);
+
+            if let Some(reset) = fq.reset_label {
+                body = body.push(
+                    row![
+                        icon(Icon::Clock, 11.5, p.muted),
+                        text(reset).size(11.5).color(p.muted),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center),
+                );
+            }
+
+            container(body)
+                .padding([10, 12])
+                .width(Length::Fill)
+                .style(boxed(p.panel, p.hairline, 8.0))
+                .into()
+        }
+        QuotaStatus::Disabled => {
+            let mut body = column![row![
+                text(fq.label).size(12.5).font(MEDIUM).color(p.muted),
+                horizontal_space(),
+                container(text("Desabilitada").size(10.5).color(p.muted))
+                    .padding([2, 8])
+                    .style(chip(p.hover, 999.0)),
+            ]
+            .align_y(Alignment::Center)]
+            .spacing(4);
+
+            if let Some(reset) = fq.reset_label {
+                body = body.push(
+                    row![
+                        icon(Icon::Clock, 11.5, p.muted),
+                        text(reset).size(11.5).color(p.muted),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center),
+                );
+            }
+
+            container(body)
+                .padding([9, 12])
+                .width(Length::Fill)
+                .style(boxed(p.panel, p.hairline, 8.0))
+                .into()
+        }
+        QuotaStatus::Unknown(_) => container(
+            row![
+                text(fq.raw_fallback)
+                    .size(12)
+                    .font(MONO)
+                    .color(p.text_2)
+                    .width(Length::Fill),
+                container(text("Bruto").size(10.5).color(p.muted))
+                    .padding([2, 8])
+                    .style(chip(p.hover, 999.0)),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .padding([9, 12])
+        .width(Length::Fill)
+        .style(boxed(p.panel, p.hairline, 8.0))
+        .into(),
+    }
 }
 
 fn lsp_settings_card<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {

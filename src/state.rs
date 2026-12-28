@@ -74,6 +74,35 @@ pub struct TerminalTab {
     pub pty_key: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CustomizationScope {
+    Project,
+    Global,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CustomizationFilter {
+    All,
+    Project,
+    Global,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CustomizationKind {
+    Skill,
+    Rule,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomizationItem {
+    pub name: String,
+    pub label: String,
+    pub description: Option<String>,
+    pub scope: CustomizationScope,
+    pub kind: CustomizationKind,
+    pub path: PathBuf,
+}
+
 #[derive(Debug, Clone)]
 pub enum Message {
     ToggleTheme,
@@ -185,7 +214,7 @@ pub enum Message {
     PageScanLoaded {
         root: PathBuf,
         workflows: Vec<(String, PathBuf)>,
-        docs: Vec<(String, PathBuf)>,
+        docs: Vec<CustomizationItem>,
         lsp_detected: Vec<(LspKind, bool)>,
     },
     Noop,
@@ -284,6 +313,8 @@ pub enum Message {
     CreateSkillFile,
     CreateAgentsMdFile,
     UseCustomizationInChat(String),
+    SetCustomizationFilter(CustomizationFilter),
+    CustomizationSearchChanged(String),
     // Git history in Review tab
     ToggleGitHistory,
     GitHistoryLoaded(Vec<GitCommitSummary>),
@@ -390,7 +421,7 @@ pub struct TucanoApp {
     quick_open_gen: u64,
 
     pub cached_workflow_files: Vec<(String, PathBuf)>,
-    pub cached_customization_docs: Vec<(String, PathBuf)>,
+    pub cached_customization_docs: Vec<CustomizationItem>,
     pub cached_lsp_detected: Vec<(LspKind, bool)>,
 
     // Actionable Git review
@@ -460,6 +491,8 @@ pub struct TucanoApp {
     pub skill_name_input: String,
     pub skill_desc_input: String,
     pub skill_notice: Option<String>,
+    pub customization_filter: CustomizationFilter,
+    pub customization_search: String,
     // Git commit history in Review
     pub git_history_open: bool,
     pub git_history: Vec<GitCommitSummary>,
@@ -680,7 +713,7 @@ impl TucanoApp {
         let tree_rows = build_visible_tree(&active_cwd, &expanded_dirs, 500);
         let agy_available = find_agy_binary().is_some();
         let (cached_workflow_files, cached_customization_docs, cached_lsp_detected) =
-            scan_page_assets(&active_cwd);
+            scan_page_assets_with_home(&active_cwd, None);
 
         let app = Self {
             theme_mode,
@@ -822,6 +855,8 @@ impl TucanoApp {
             skill_name_input: String::new(),
             skill_desc_input: String::new(),
             skill_notice: None,
+            customization_filter: CustomizationFilter::All,
+            customization_search: String::new(),
             git_history_open: false,
             git_history: Vec::new(),
             git_commit_diff: None,
@@ -3748,6 +3783,12 @@ impl TucanoApp {
                 }
                 self.composer_input.push_str(&format!("Siga as instruções de `{}`: ", rel));
             }
+            Message::SetCustomizationFilter(filter) => {
+                self.customization_filter = filter;
+            }
+            Message::CustomizationSearchChanged(q) => {
+                self.customization_search = q;
+            }
             Message::ToggleGitHistory => {
                 self.git_history_open = !self.git_history_open;
                 if self.git_history_open {
@@ -5207,33 +5248,378 @@ fn parse_file_uri(uri: &str) -> Option<PathBuf> {
     None
 }
 
+pub fn default_user_home() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .filter(|p| !p.as_os_str().is_empty())
+}
+
 pub fn scan_page_assets(
     root: &Path,
 ) -> (
     Vec<(String, PathBuf)>,
+    Vec<CustomizationItem>,
+    Vec<(LspKind, bool)>,
+) {
+    let home = default_user_home();
+    scan_page_assets_with_home(root, home.as_deref())
+}
+
+pub fn scan_page_assets_with_home(
+    root: &Path,
+    user_home: Option<&Path>,
+) -> (
     Vec<(String, PathBuf)>,
+    Vec<CustomizationItem>,
     Vec<(LspKind, bool)>,
 ) {
     let workflows = scan_candidate_files(
         root,
         &[".agent/workflows", ".gemini/workflows", ".github/workflows"],
     );
-    let docs = scan_candidate_files(
-        root,
-        &[
-            "AGENTS.md",
-            "GEMINI.md",
-            "CLAUDE.md",
-            ".cursorrules",
-            ".agents/skills",
-            ".gemini/rules",
-        ],
-    );
+    let docs = scan_customizations(root, user_home);
     let lsp_detected = LspKind::ALL
         .iter()
         .map(|&k| (k, find_lsp_binary(k).is_some()))
         .collect();
     (workflows, docs, lsp_detected)
+}
+
+pub fn filter_customizations<'a>(
+    items: &'a [CustomizationItem],
+    filter: CustomizationFilter,
+    query: &str,
+) -> Vec<&'a CustomizationItem> {
+    let q = query.trim().to_ascii_lowercase();
+    items
+        .iter()
+        .filter(|item| match filter {
+            CustomizationFilter::All => true,
+            CustomizationFilter::Project => item.scope == CustomizationScope::Project,
+            CustomizationFilter::Global => item.scope == CustomizationScope::Global,
+        })
+        .filter(|item| {
+            if q.is_empty() {
+                return true;
+            }
+            item.name.to_ascii_lowercase().contains(&q)
+                || item.label.to_ascii_lowercase().contains(&q)
+                || item
+                    .description
+                    .as_deref()
+                    .is_some_and(|d| d.to_ascii_lowercase().contains(&q))
+        })
+        .collect()
+}
+
+pub fn scan_customizations(
+    project_root: &Path,
+    user_home: Option<&Path>,
+) -> Vec<CustomizationItem> {
+    let mut items = Vec::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+
+    // 1. Regras e instruções do projeto ativo
+    for rel in ["AGENTS.md", "GEMINI.md", "CLAUDE.md", ".cursorrules"] {
+        let path = project_root.join(rel);
+        push_unique_customization(
+            &mut items,
+            &mut seen,
+            CustomizationItem {
+                name: rel.to_string(),
+                label: rel.to_string(),
+                description: None,
+                scope: CustomizationScope::Project,
+                kind: CustomizationKind::Rule,
+                path,
+            },
+        );
+    }
+
+    // Regras em .gemini/rules no projeto ativo
+    scan_rules_dir(
+        &project_root.join(".gemini/rules"),
+        ".gemini/rules",
+        CustomizationScope::Project,
+        &mut items,
+        &mut seen,
+    );
+
+    // Skills do projeto ativo (.agents/skills e .gemini/skills)
+    for rel in [".agents/skills", ".gemini/skills"] {
+        scan_skills_dir(
+            &project_root.join(rel),
+            rel,
+            CustomizationScope::Project,
+            &mut items,
+            &mut seen,
+        );
+    }
+
+    // 2. Regras e skills globais nos diretórios padrão do usuário
+    if let Some(home) = user_home {
+        for (rel_sub, display_label, name) in [
+            (".gemini/GEMINI.md", "~/.gemini/GEMINI.md", "GEMINI.md"),
+            (".gemini/AGENTS.md", "~/.gemini/AGENTS.md", "AGENTS.md"),
+        ] {
+            let path = home.join(rel_sub);
+            push_unique_customization(
+                &mut items,
+                &mut seen,
+                CustomizationItem {
+                    name: name.to_string(),
+                    label: display_label.to_string(),
+                    description: None,
+                    scope: CustomizationScope::Global,
+                    kind: CustomizationKind::Rule,
+                    path,
+                },
+            );
+        }
+
+        let mut global_skills = Vec::new();
+        scan_skills_dir(
+            &home.join(".gemini/config/skills"),
+            "~/.gemini/config/skills",
+            CustomizationScope::Global,
+            &mut global_skills,
+            &mut seen,
+        );
+        scan_skills_dir(
+            &home.join(".agents/skills"),
+            "~/.agents/skills",
+            CustomizationScope::Global,
+            &mut global_skills,
+            &mut seen,
+        );
+
+        let plugins_dir = home.join(".gemini/config/plugins");
+        if plugins_dir.is_dir() {
+            if let Ok(rd) = std::fs::read_dir(&plugins_dir) {
+                let mut plugin_entries: Vec<_> = rd.flatten().collect();
+                plugin_entries.sort_by_key(|e| e.file_name().to_string_lossy().to_lowercase());
+                for plugin_entry in plugin_entries.into_iter().take(100) {
+                    let plugin_path = plugin_entry.path();
+                    if !plugin_path.is_dir() {
+                        continue;
+                    }
+                    let plugin_name = plugin_entry.file_name().to_string_lossy().into_owned();
+                    let skills_dir = plugin_path.join("skills");
+                    let prefix = format!("~/.gemini/config/plugins/{}/skills", plugin_name);
+                    scan_skills_dir(
+                        &skills_dir,
+                        &prefix,
+                        CustomizationScope::Global,
+                        &mut global_skills,
+                        &mut seen,
+                    );
+                }
+            }
+        }
+
+        global_skills.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| a.label.cmp(&b.label))
+        });
+        items.extend(global_skills);
+    }
+
+    items
+}
+
+fn canonical_dedup_key(path: &Path) -> PathBuf {
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    #[cfg(target_os = "windows")]
+    {
+        PathBuf::from(resolved.to_string_lossy().to_lowercase())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        resolved
+    }
+}
+
+fn push_unique_customization(
+    items: &mut Vec<CustomizationItem>,
+    seen: &mut HashSet<PathBuf>,
+    item: CustomizationItem,
+) {
+    if !item.path.is_file() {
+        return;
+    }
+    if seen.insert(canonical_dedup_key(&item.path)) {
+        items.push(item);
+    }
+}
+
+fn scan_rules_dir(
+    dir: &Path,
+    display_prefix: &str,
+    scope: CustomizationScope,
+    items: &mut Vec<CustomizationItem>,
+    seen: &mut HashSet<PathBuf>,
+) {
+    if !dir.is_dir() {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<_> = rd.flatten().collect();
+    entries.sort_by_key(|e| e.file_name().to_string_lossy().to_lowercase());
+    for entry in entries.into_iter().take(100) {
+        let ep = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if ep.is_file() {
+            push_unique_customization(
+                items,
+                seen,
+                CustomizationItem {
+                    name: name.clone(),
+                    label: format!("{}/{}", display_prefix, name),
+                    description: None,
+                    scope,
+                    kind: CustomizationKind::Rule,
+                    path: ep,
+                },
+            );
+        } else if ep.is_dir() {
+            let skill_md = ep.join("SKILL.md");
+            if skill_md.is_file() {
+                let (fm_name, fm_desc) = read_skill_frontmatter(&skill_md);
+                push_unique_customization(
+                    items,
+                    seen,
+                    CustomizationItem {
+                        name: fm_name.unwrap_or_else(|| name.clone()),
+                        label: format!("{}/{}/SKILL.md", display_prefix, name),
+                        description: fm_desc,
+                        scope,
+                        kind: CustomizationKind::Skill,
+                        path: skill_md,
+                    },
+                );
+            }
+        }
+    }
+}
+
+fn scan_skills_dir(
+    dir: &Path,
+    display_prefix: &str,
+    scope: CustomizationScope,
+    items: &mut Vec<CustomizationItem>,
+    seen: &mut HashSet<PathBuf>,
+) {
+    if !dir.is_dir() {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<_> = rd.flatten().collect();
+    entries.sort_by_key(|e| e.file_name().to_string_lossy().to_lowercase());
+    for entry in entries.into_iter().take(300) {
+        let ep = entry.path();
+        let entry_name = entry.file_name().to_string_lossy().into_owned();
+        if ep.is_dir() {
+            let skill_md = ep.join("SKILL.md");
+            if skill_md.is_file() {
+                let (fm_name, fm_desc) = read_skill_frontmatter(&skill_md);
+                push_unique_customization(
+                    items,
+                    seen,
+                    CustomizationItem {
+                        name: fm_name.unwrap_or_else(|| entry_name.clone()),
+                        label: format!("{}/{}/SKILL.md", display_prefix, entry_name),
+                        description: fm_desc,
+                        scope,
+                        kind: CustomizationKind::Skill,
+                        path: skill_md,
+                    },
+                );
+            }
+        } else if ep.is_file() && scope == CustomizationScope::Project {
+            push_unique_customization(
+                items,
+                seen,
+                CustomizationItem {
+                    name: entry_name.clone(),
+                    label: format!("{}/{}", display_prefix, entry_name),
+                    description: None,
+                    scope,
+                    kind: CustomizationKind::Skill,
+                    path: ep,
+                },
+            );
+        }
+    }
+}
+
+fn read_skill_frontmatter(path: &Path) -> (Option<String>, Option<String>) {
+    let Ok(file) = std::fs::File::open(path) else {
+        return (None, None);
+    };
+    let mut buf = Vec::new();
+    if file.take(4096).read_to_end(&mut buf).is_err() {
+        return (None, None);
+    }
+    let text = String::from_utf8_lossy(&buf);
+    let text = text.strip_prefix('\u{FEFF}').unwrap_or(&text);
+    let mut lines = text.lines();
+    if lines.next().map(str::trim) != Some("---") {
+        return (None, None);
+    }
+
+    let mut name: Option<String> = None;
+    let mut desc: Option<String> = None;
+    let mut expect_block_desc = false;
+
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed == "---" || trimmed == "..." {
+            break;
+        }
+        if expect_block_desc {
+            if line.starts_with(' ') || line.starts_with('\t') {
+                if !trimmed.is_empty() {
+                    desc = Some(truncate_chars(trimmed, 140));
+                    expect_block_desc = false;
+                }
+                continue;
+            } else {
+                expect_block_desc = false;
+            }
+        }
+        if let Some(val) = trimmed.strip_prefix("name:") {
+            let clean = val.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+            if !clean.is_empty() {
+                name = Some(clean.to_string());
+            }
+        } else if let Some(val) = trimmed.strip_prefix("description:") {
+            let clean = val.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+            if clean == "|" || clean == ">" || clean == "|-" || clean == ">-" {
+                expect_block_desc = true;
+            } else if !clean.is_empty() {
+                desc = Some(truncate_chars(clean, 140));
+            }
+        }
+    }
+
+    (name, desc)
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let mut chars = s.chars();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{}...", prefix.trim_end())
+    } else {
+        prefix
+    }
 }
 
 fn scan_candidate_files(root: &Path, rels: &[&str]) -> Vec<(String, PathBuf)> {
@@ -5892,17 +6278,113 @@ mod tests {
         std::fs::create_dir_all(root.join(".agents/skills/empty-dir")).unwrap();
         std::fs::write(root.join("AGENTS.md"), "# Agents\n").unwrap();
 
-        let (workflows, docs, lsp) = scan_page_assets(root);
+        let (workflows, docs, lsp) = scan_page_assets_with_home(root, None);
         assert_eq!(workflows.len(), 1);
         assert_eq!(workflows[0].0, ".github/workflows/ci.yml");
         assert!(workflows[0].1.is_file());
 
-        let doc_rels: Vec<&str> = docs.iter().map(|(r, _)| r.as_str()).collect();
+        let doc_rels: Vec<&str> = docs.iter().map(|d| d.label.as_str()).collect();
         assert!(doc_rels.contains(&"AGENTS.md"));
         assert!(doc_rels.contains(&".agents/skills/my-skill/SKILL.md"));
         assert!(!doc_rels.iter().any(|r| r.contains("empty-dir")));
-        assert!(docs.iter().all(|(_, p)| p.is_file()));
+        assert!(docs.iter().all(|d| d.path.is_file()));
+        assert!(docs.iter().all(|d| d.scope == CustomizationScope::Project));
         assert_eq!(lsp.len(), LspKind::ALL.len());
+    }
+
+    #[test]
+    fn scan_customizations_discovers_project_and_global_skills_without_duplicates() {
+        let td = TestDir::new("scan_global_skills");
+        let project = td.path.join("project");
+        let home = td.path.join("home");
+
+        // Projeto ativo
+        std::fs::create_dir_all(project.join(".agents/skills/local-skill")).unwrap();
+        std::fs::write(project.join("AGENTS.md"), "# Regras locais\n").unwrap();
+        std::fs::write(
+            project.join(".agents/skills/local-skill/SKILL.md"),
+            "---\nname: local-skill\ndescription: Skill do projeto ativo\n---\n# Local\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(project.join(".agents/skills/empty-local")).unwrap();
+
+        // Diretórios globais padrão do usuário
+        std::fs::create_dir_all(home.join(".gemini/config/skills/cfg-skill")).unwrap();
+        std::fs::create_dir_all(home.join(".gemini/config/skills/no-skill-file")).unwrap();
+        std::fs::create_dir_all(home.join(".agents/skills/agent-skill")).unwrap();
+        std::fs::create_dir_all(home.join(".gemini/config/plugins/meu-plugin/skills/plug-skill"))
+            .unwrap();
+        std::fs::write(home.join(".gemini/GEMINI.md"), "# Gemini global\n").unwrap();
+        std::fs::write(home.join(".gemini/AGENTS.md"), "# Agents global\n").unwrap();
+        std::fs::write(
+            home.join(".gemini/config/skills/cfg-skill/SKILL.md"),
+            "---\nname: Config Skill\ndescription: Skill global de configuração\n---\n",
+        )
+        .unwrap();
+        std::fs::write(
+            home.join(".agents/skills/agent-skill/SKILL.md"),
+            "# Sem frontmatter\n",
+        )
+        .unwrap();
+        std::fs::write(
+            home.join(".gemini/config/plugins/meu-plugin/skills/plug-skill/SKILL.md"),
+            "---\nname: Plugin Skill\ndescription: |\n  Descrição em bloco do plugin\n---\n",
+        )
+        .unwrap();
+
+        let items = scan_customizations(&project, Some(&home));
+
+        let project_items = filter_customizations(&items, CustomizationFilter::Project, "");
+        let global_items = filter_customizations(&items, CustomizationFilter::Global, "");
+        assert_eq!(project_items.len(), 2);
+        assert_eq!(global_items.len(), 5);
+        assert_eq!(items.len(), 7);
+
+        let cfg = global_items
+            .iter()
+            .find(|i| i.label == "~/.gemini/config/skills/cfg-skill/SKILL.md")
+            .expect("cfg-skill");
+        assert_eq!(cfg.name, "Config Skill");
+        assert_eq!(
+            cfg.description.as_deref(),
+            Some("Skill global de configuração")
+        );
+        assert_eq!(cfg.kind, CustomizationKind::Skill);
+
+        let plug = global_items
+            .iter()
+            .find(|i| i.label == "~/.gemini/config/plugins/meu-plugin/skills/plug-skill/SKILL.md")
+            .expect("plug-skill");
+        assert_eq!(plug.name, "Plugin Skill");
+        assert_eq!(
+            plug.description.as_deref(),
+            Some("Descrição em bloco do plugin")
+        );
+
+        let agent = global_items
+            .iter()
+            .find(|i| i.label == "~/.agents/skills/agent-skill/SKILL.md")
+            .expect("agent-skill");
+        assert_eq!(agent.name, "agent-skill");
+        assert_eq!(agent.description, None);
+
+        assert!(global_items.iter().any(|i| i.label == "~/.gemini/GEMINI.md" && i.kind == CustomizationKind::Rule));
+        assert!(global_items.iter().any(|i| i.label == "~/.gemini/AGENTS.md" && i.kind == CustomizationKind::Rule));
+        assert!(!items.iter().any(|i| i.label.contains("no-skill-file") || i.label.contains("empty-local")));
+
+        // Busca textual filtra por nome/descrição/caminho
+        let by_desc = filter_customizations(&items, CustomizationFilter::All, "bloco do plugin");
+        assert_eq!(by_desc.len(), 1);
+        assert_eq!(by_desc[0].name, "Plugin Skill");
+
+        // Deduplicação por caminho canônico quando o workspace aponta para o próprio diretório home
+        let overlapped = scan_customizations(&home, Some(&home));
+        let agent_hits: Vec<_> = overlapped
+            .iter()
+            .filter(|i| i.path.ends_with(Path::new("agent-skill").join("SKILL.md")))
+            .collect();
+        assert_eq!(agent_hits.len(), 1);
+        assert_eq!(agent_hits[0].scope, CustomizationScope::Project);
     }
 
     #[test]
@@ -6398,6 +6880,19 @@ mod tests {
         let _ = app.update(Message::UseCustomizationInChat(".agents/skills/minha-skill/SKILL.md".into()));
         assert_eq!(app.page, Page::Conversation);
         assert!(app.composer_input.contains("minha-skill/SKILL.md"));
+
+        let _ = app.update(Message::SetCustomizationFilter(CustomizationFilter::Global));
+        assert_eq!(app.customization_filter, CustomizationFilter::Global);
+        let _ = app.update(Message::CustomizationSearchChanged("rust".into()));
+        assert_eq!(app.customization_search, "rust");
+
+        // Abrir no Editor a partir de Customizações deve voltar para Page::Conversation e exibir a aba Editor
+        app.page = Page::Customizations;
+        app.panel_open = false;
+        let _ = app.update(Message::OpenFile(skill_path.clone()));
+        assert_eq!(app.page, Page::Conversation);
+        assert!(app.panel_open);
+        assert_eq!(app.panel_tab, PanelTab::Editor);
     }
 
     #[test]
