@@ -1,12 +1,16 @@
+use chrono::Local;
 use iced::widget::{
-    button, column, container, horizontal_space, image, mouse_area, row, rule, scrollable, stack,
-    text, text_input,
+    button, column, container, horizontal_space, image, mouse_area, rich_text, row, rule,
+    scrollable, span, stack, text, text_input,
 };
-use iced::{Alignment, Element, Length, Padding};
+use iced::{Alignment, Border, Color, Element, Length, Padding};
 
 use crate::agy::effort_label_pt;
 use crate::model::{ChatMessage, Conversation, PanelTab, Review, Role};
-use crate::state::{Message, QuickKind, TucanoApp};
+use crate::state::{
+    format_msg_timestamp, parse_slash_segments, preview_queued_prompt, prompt_preceding_message,
+    Message, PromptSegment, QuickKind, TucanoApp,
+};
 use crate::theme::{
     bare_btn, bare_input, boxed, card_btn, chip, composer, hairline, icon_btn, primary_btn,
     row_btn, search_input, secondary_btn, selector_btn, send_btn, tab_btn, thin_scroll, Palette,
@@ -154,9 +158,9 @@ fn view_message<'a>(
                 .style(chip(p.plan_bg, 5.0));
 
             let mut bubble_col = column![
-                row![mode_chip, text(&msg.text).size(13.5).color(p.text)]
+                row![mode_chip, user_message_body(&msg.text, p)]
                     .spacing(9)
-                    .align_y(Alignment::Center),
+                    .align_y(Alignment::Start),
             ]
             .spacing(8);
 
@@ -273,7 +277,7 @@ fn view_message<'a>(
             }
 
             if !msg.text.is_empty() {
-                col = col.push(markdown::view(&msg.text, p));
+                col = col.push(markdown::view(&msg.text, msg.id, app.copied_msg_id, p));
             } else if msg.streaming {
                 col = col.push(text("...").size(13.5).color(p.muted));
             }
@@ -341,28 +345,122 @@ fn view_message<'a>(
                 }
             }
 
-            let copy_label = if app.copied_msg_id == Some(msg.id) {
-                "Copiado"
-            } else {
-                "Copiar"
-            };
+            let ts_label = format_msg_timestamp(msg.created, Local::now());
+            let is_copied = app.copied_msg_id == Some(msg.id);
+            let can_resend = !app.is_active_running()
+                && !msg.streaming
+                && prompt_preceding_message(&conv.messages, msg.id).is_some();
+
+            let copy_btn = button(
+                row![
+                    icon(
+                        if is_copied { Icon::Check } else { Icon::Copy },
+                        11.5,
+                        if is_copied { p.ok } else { p.muted },
+                    ),
+                    text(if is_copied { "Copiado" } else { "Copiar" })
+                        .size(11.5)
+                        .color(if is_copied { p.ok } else { p.muted }),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+            )
+            .padding([3, 7])
+            .style(icon_btn(p))
+            .on_press(Message::CopyText(msg.id, msg.text.clone()));
+
+            let fork_btn = button(
+                row![
+                    icon(Icon::Fork, 11.5, p.muted),
+                    text("Fork").size(11.5).color(p.muted),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+            )
+            .padding([3, 7])
+            .style(icon_btn(p))
+            .on_press(Message::ForkConversation);
+
+            let mut resend_btn = button(
+                row![
+                    icon(
+                        Icon::Refresh,
+                        11.5,
+                        if can_resend { p.muted } else { p.border },
+                    ),
+                    text("Reenviar")
+                        .size(11.5)
+                        .color(if can_resend { p.muted } else { p.border }),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+            )
+            .padding([3, 7])
+            .style(icon_btn(p));
+            if can_resend {
+                resend_btn = resend_btn.on_press(Message::ResendPromptForMessage(msg.id));
+            }
+
             let footer = row![
                 horizontal_space(),
-                text(msg.created.format("%H:%M").to_string())
-                    .size(11.5)
-                    .color(p.muted),
-                button(text(copy_label).size(11.5))
-                    .padding([2, 6])
-                    .style(icon_btn(p))
-                    .on_press(Message::CopyText(msg.id, msg.text.clone())),
+                text(ts_label).size(11.0).color(p.muted),
+                copy_btn,
+                fork_btn,
+                resend_btn,
             ]
-            .spacing(8)
+            .spacing(6)
             .align_y(Alignment::Center);
 
             col = col.push(footer);
             col.into()
         }
     }
+}
+
+fn user_message_body<'a>(body: &'a str, p: Palette) -> Element<'a, Message> {
+    let pill_bg = Color { a: 0.16, ..p.accent };
+    let pill_border = Color { a: 0.45, ..p.accent };
+
+    let mut lines_col = column![].spacing(3);
+    let mut had_line = false;
+
+    for raw_line in body.split('\n') {
+        let line = raw_line.trim_end_matches('\r');
+        had_line = true;
+        let segs = parse_slash_segments(line);
+        if segs.is_empty() {
+            lines_col = lines_col.push(text("").size(13.5));
+            continue;
+        }
+        let mut spans: Vec<iced::widget::text::Span<'a, Message, iced::Font>> = Vec::new();
+        for seg in segs {
+            match seg {
+                PromptSegment::Text(t) => {
+                    spans.push(span(t).color(p.text));
+                }
+                PromptSegment::Command(cmd) => {
+                    spans.push(
+                        span(cmd)
+                            .font(MONO)
+                            .color(p.accent)
+                            .background(pill_bg)
+                            .border(Border {
+                                color: pill_border,
+                                width: 1.0,
+                                radius: 6.0.into(),
+                            })
+                            .padding([1, 6]),
+                    );
+                }
+            }
+        }
+        lines_col = lines_col.push(rich_text(spans).size(13.5));
+    }
+
+    if !had_line {
+        return text("").size(13.5).into();
+    }
+    lines_col.into()
 }
 
 fn overview_overlay<'a>(
@@ -626,12 +724,12 @@ fn model_picker_overlay<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Messa
 
 fn composer_box<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
     let running = app.is_active_running();
-    let can_send = !running
-        && (!app.composer_input.trim().is_empty() || !app.composer_images.is_empty());
+    let has_text = !app.composer_input.trim().is_empty();
+    let can_send = !running && (has_text || !app.composer_images.is_empty());
 
     let input = text_input(
         if running {
-            "Aguardando resposta do Antigravity..."
+            "Turno em andamento — digite para enfileirar a próxima mensagem..."
         } else {
             "Pergunte qualquer coisa, @ para mencionar, / para ações"
         },
@@ -679,13 +777,33 @@ fn composer_box<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
     .on_press(Message::ToggleMode);
 
     let send_el: Element<'a, Message> = if running {
-        button(container(icon(Icon::Stop, 12.0, p.on_accent)).center(Length::Fill))
+        let stop_btn = button(container(icon(Icon::Stop, 12.0, p.on_accent)).center(Length::Fill))
             .width(28)
             .height(28)
             .padding(0)
             .style(send_btn(p, true))
-            .on_press(Message::CancelTurn)
-            .into()
+            .on_press(Message::CancelTurn);
+
+        if has_text {
+            let queue_btn = button(
+                row![
+                    icon(Icon::ArrowUp, 12.0, p.accent),
+                    text("Enfileirar").size(11.5).font(MEDIUM).color(p.accent),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+            )
+            .padding([5, 9])
+            .style(secondary_btn(p))
+            .on_press(Message::SendPrompt);
+
+            row![queue_btn, stop_btn]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .into()
+        } else {
+            stop_btn.into()
+        }
     } else if can_send {
         button(container(icon(Icon::ArrowUp, 14.0, p.on_accent)).center(Length::Fill))
             .width(28)
@@ -903,6 +1021,77 @@ fn composer_box<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
                 .style(boxed(p.surface, p.accent, 12.0)),
         );
     }
+
+    if let Some(queued) = app
+        .active_runtime()
+        .map(|r| &r.queued_prompts)
+        .filter(|q| !q.is_empty())
+    {
+        let count = queued.len();
+        let preview = preview_queued_prompt(queued.front().map(String::as_str).unwrap_or(""));
+        let mut queue_row = row![
+            icon(Icon::Clock, 12.5, p.accent),
+            text(format!("Na fila ({}): {}", count, preview))
+                .size(12.0)
+                .color(p.text_2),
+            horizontal_space(),
+        ]
+        .spacing(7)
+        .align_y(Alignment::Center);
+
+        if !running {
+            queue_row = queue_row.push(
+                button(
+                    row![
+                        icon(Icon::Send, 11.0, p.accent),
+                        text("Enviar").size(11.5).color(p.accent),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
+                )
+                .padding([3, 7])
+                .style(icon_btn(p))
+                .on_press(Message::DispatchNextQueuedPrompt),
+            );
+        }
+
+        if count > 1 {
+            queue_row = queue_row.push(
+                button(text("Remover").size(11.5).color(p.muted))
+                    .padding([3, 7])
+                    .style(icon_btn(p))
+                    .on_press(Message::RemoveQueuedPrompt(0)),
+            );
+            queue_row = queue_row.push(
+                button(text("Limpar").size(11.5).color(p.minus))
+                    .padding([3, 7])
+                    .style(icon_btn(p))
+                    .on_press(Message::ClearQueuedPrompts),
+            );
+        } else {
+            queue_row = queue_row.push(
+                button(
+                    row![
+                        icon(Icon::Close, 11.0, p.muted),
+                        text("Remover").size(11.5).color(p.muted),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
+                )
+                .padding([3, 7])
+                .style(icon_btn(p))
+                .on_press(Message::RemoveQueuedPrompt(0)),
+            );
+        }
+
+        stack_col = stack_col.push(
+            container(queue_row)
+                .padding([6, 12])
+                .width(Length::Fill)
+                .style(boxed(p.surface, p.border, 10.0)),
+        );
+    }
+
     stack_col = stack_col.push(card);
 
     container(stack_col)

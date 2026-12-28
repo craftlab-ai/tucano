@@ -59,6 +59,100 @@ pub fn sidebar_rename_input_id() -> text_input::Id {
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptSegment<'a> {
+    Text(&'a str),
+    Command(&'a str),
+}
+
+pub fn parse_slash_segments(input: &str) -> Vec<PromptSegment<'_>> {
+    let mut segments = Vec::new();
+    let mut text_start = 0usize;
+    let bytes = input.as_bytes();
+    let mut idx = 0usize;
+
+    while idx < input.len() {
+        let Some(ch) = input[idx..].chars().next() else {
+            break;
+        };
+        let ch_len = ch.len_utf8();
+
+        if ch == '/' {
+            let preceded_by_ws = idx == 0
+                || input[..idx]
+                    .chars()
+                    .next_back()
+                    .is_some_and(char::is_whitespace);
+
+            if preceded_by_ws {
+                let after_slash = idx + 1;
+                if after_slash < bytes.len() && bytes[after_slash].is_ascii_alphabetic() {
+                    let mut end = after_slash + 1;
+                    while end < bytes.len()
+                        && (bytes[end].is_ascii_alphanumeric()
+                            || bytes[end] == b'-'
+                            || bytes[end] == b'_')
+                    {
+                        end += 1;
+                    }
+                    let next_ch = input[end..].chars().next();
+                    let valid_boundary = match next_ch {
+                        None => true,
+                        Some(c) if c.is_whitespace() => true,
+                        Some(',' | '.' | ';' | ':' | '!' | '?' | ')' | ']') => true,
+                        _ => false,
+                    };
+                    if valid_boundary {
+                        if text_start < idx {
+                            segments.push(PromptSegment::Text(&input[text_start..idx]));
+                        }
+                        segments.push(PromptSegment::Command(&input[idx..end]));
+                        text_start = end;
+                        idx = end;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        idx += ch_len;
+    }
+
+    if text_start < input.len() {
+        segments.push(PromptSegment::Text(&input[text_start..]));
+    }
+
+    segments
+}
+
+pub fn prompt_preceding_message(messages: &[ChatMessage], agent_msg_id: usize) -> Option<String> {
+    let pos = messages.iter().position(|m| m.id == agent_msg_id)?;
+    messages[..pos]
+        .iter()
+        .rev()
+        .find(|m| m.role == Role::User && !m.text.trim().is_empty())
+        .map(|m| m.text.clone())
+}
+
+pub fn preview_queued_prompt(prompt: &str) -> String {
+    let collapsed: String = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+    const MAX_CHARS: usize = 64;
+    if collapsed.chars().count() > MAX_CHARS {
+        let head: String = collapsed.chars().take(MAX_CHARS).collect();
+        format!("{}...", head)
+    } else {
+        collapsed
+    }
+}
+
+pub fn format_msg_timestamp(created: DateTime<Local>, now: DateTime<Local>) -> String {
+    if created.date_naive() == now.date_naive() {
+        created.format("%H:%M").to_string()
+    } else {
+        created.format("%d/%m %H:%M").to_string()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitCommitSummary {
     pub hash: String,
@@ -160,6 +254,10 @@ pub enum Message {
     ToggleMode,
     SendPrompt,
     CancelTurn,
+    ResendPromptForMessage(usize),
+    RemoveQueuedPrompt(usize),
+    ClearQueuedPrompts,
+    DispatchNextQueuedPrompt,
     QuickAction(QuickKind),
 
     // Popup keyboard navigation
@@ -922,9 +1020,25 @@ impl TucanoApp {
     }
 
     pub fn active_cwd(&self) -> PathBuf {
-        self.active_conversation()
-            .and_then(|c| c.worktree_path.clone())
-            .filter(|p| p.is_dir())
+        self.cwd_for_conv(self.active_conversation_id)
+    }
+
+    fn cwd_for_conv(&self, conv_id: usize) -> PathBuf {
+        self.conversations
+            .iter()
+            .find(|c| c.id == conv_id)
+            .and_then(|c| {
+                c.worktree_path
+                    .clone()
+                    .filter(|p| p.is_dir())
+                    .or_else(|| {
+                        self.projects
+                            .iter()
+                            .find(|p| p.id == c.project_id)
+                            .map(|p| p.path.clone())
+                            .filter(|p| p.is_dir())
+                    })
+            })
             .or_else(|| {
                 self.active_project()
                     .map(|p| p.path.clone())
@@ -1681,9 +1795,14 @@ impl TucanoApp {
         }
     }
 
-    fn resolve_mentions_to_resources(&self, prompt: &str) -> Vec<PromptResource> {
-        let root = self.active_cwd();
-        let mut targets = self.composer_mentions.clone();
+    fn resolve_mentions_to_resources_for_conv(
+        &self,
+        conv_id: usize,
+        prompt: &str,
+        extra_mentions: &[MentionTarget],
+    ) -> Vec<PromptResource> {
+        let root = self.cwd_for_conv(conv_id);
+        let mut targets = extra_mentions.to_vec();
 
         for token in prompt.split_whitespace() {
             if let Some(rest) = token.strip_prefix('@') {
@@ -2559,6 +2678,9 @@ impl TucanoApp {
                     .get_mut(&cid)
                     .and_then(|rt| rt.queued_prompt.take())
                     .is_some();
+                if let Some(rt) = self.runtimes.get_mut(&cid) {
+                    rt.cancel_requested = true;
+                }
                 let is_main = worker_key == MAIN_WORKER;
                 let acp_disconnected = self.acp_tx.is_none() || (is_main && !self.acp_connected);
 
@@ -2576,6 +2698,7 @@ impl TucanoApp {
                     let mut elapsed = 0.01f32;
                     if let Some(rt) = self.runtimes.get_mut(&cid) {
                         rt.running = false;
+                        rt.cancel_requested = false;
                         elapsed = rt
                             .turn_started
                             .take()
@@ -2603,6 +2726,45 @@ impl TucanoApp {
                     self.persist_state();
                 } else if let Some(rt) = self.runtimes.get_mut(&cid) {
                     rt.pending_permission = None;
+                }
+            }
+            Message::ResendPromptForMessage(agent_msg_id) => {
+                if self.is_active_running() {
+                    return Task::none();
+                }
+                let prompt = self
+                    .active_conversation()
+                    .and_then(|c| prompt_preceding_message(&c.messages, agent_msg_id));
+                if let Some(prompt) = prompt {
+                    let cid = self.active_conversation_id;
+                    return self.dispatch_prompt_for_conv(cid, prompt, Vec::new(), Vec::new());
+                }
+            }
+            Message::RemoveQueuedPrompt(idx) => {
+                let cid = self.active_conversation_id;
+                if let Some(rt) = self.runtimes.get_mut(&cid) {
+                    if idx < rt.queued_prompts.len() {
+                        rt.queued_prompts.remove(idx);
+                    }
+                }
+            }
+            Message::ClearQueuedPrompts => {
+                let cid = self.active_conversation_id;
+                if let Some(rt) = self.runtimes.get_mut(&cid) {
+                    rt.queued_prompts.clear();
+                }
+            }
+            Message::DispatchNextQueuedPrompt => {
+                if self.is_active_running() {
+                    return Task::none();
+                }
+                let cid = self.active_conversation_id;
+                let next = self
+                    .runtimes
+                    .get_mut(&cid)
+                    .and_then(|rt| rt.queued_prompts.pop_front());
+                if let Some(prompt) = next {
+                    return self.dispatch_prompt_for_conv(cid, prompt, Vec::new(), Vec::new());
                 }
             }
             Message::RespondPermission(rpc_id, option_id) => {
@@ -4320,6 +4482,7 @@ impl TucanoApp {
                     .unwrap_or(0.01);
                 target_msg_id = rt.active_agent_msg_id.take();
                 rt.running = false;
+                rt.cancel_requested = false;
                 rt.pending_permission = None;
                 rt.queued_prompt = None;
             }
@@ -4593,6 +4756,11 @@ impl TucanoApp {
                     .and_then(|r| r.turn_started.take())
                     .map(|t| t.elapsed().as_secs_f32())
                     .unwrap_or(0.01);
+                let was_cancelled = cid_opt
+                    .and_then(|cid| self.runtimes.get_mut(&cid))
+                    .map(|r| std::mem::take(&mut r.cancel_requested))
+                    .unwrap_or(false);
+                let succeeded = error.is_none() && stop_reason != "cancelled" && !was_cancelled;
                 if let Some((_, msg)) = self.find_streaming_agent_msg_mut(&session_id) {
                     msg.streaming = false;
                     if let Some(w) = msg.work.as_mut() {
@@ -4612,23 +4780,43 @@ impl TucanoApp {
                         msg.text = "Concluído sem texto adicional.".into();
                     }
                 }
-                if let Some(cid) = cid_opt {
-                    let rt = self.runtimes.entry(cid).or_default();
-                    rt.running = false;
-                    rt.active_agent_msg_id = None;
-                    rt.pending_permission = None;
+                let next_queued = if let Some(cid) = cid_opt {
+                    let next = {
+                        let rt = self.runtimes.entry(cid).or_default();
+                        rt.running = false;
+                        rt.active_agent_msg_id = None;
+                        rt.pending_permission = None;
+                        if succeeded {
+                            rt.queued_prompts.pop_front().map(|p| (cid, p))
+                        } else {
+                            None
+                        }
+                    };
                     if let Some(conv) = self.conversations.iter_mut().find(|c| c.id == cid) {
                         conv.updated_at = Some(Local::now().timestamp());
                     }
-                }
+                    next
+                } else {
+                    None
+                };
                 self.persist_state();
+
+                let mut tasks = Vec::new();
                 if cid_opt == Some(self.active_conversation_id) {
                     self.rebuild_tree();
-                    self.agy_loading_usage = true;
-                    return Task::batch([self.trigger_review_refresh(), fetch_usage_task()]);
+                    tasks.push(self.trigger_review_refresh());
                 }
                 self.agy_loading_usage = true;
-                return fetch_usage_task();
+                tasks.push(fetch_usage_task());
+                if let Some((cid, next_prompt)) = next_queued {
+                    tasks.push(self.dispatch_prompt_for_conv(
+                        cid,
+                        next_prompt,
+                        Vec::new(),
+                        Vec::new(),
+                    ));
+                }
+                return Task::batch(tasks);
             }
             AcpEvent::Error {
                 worker_key,
@@ -4738,30 +4926,75 @@ impl TucanoApp {
     }
 
     fn handle_send_prompt(&mut self) -> Task<Message> {
-        if self.is_active_running() {
-            return Task::none();
-        }
         let raw_prompt = self.composer_input.trim().to_string();
         if raw_prompt.is_empty() && self.composer_images.is_empty() {
             return Task::none();
         }
+
+        if self.is_active_running() {
+            if raw_prompt.is_empty() {
+                self.composer_notice =
+                    Some("Digite uma mensagem para enfileirar durante o turno ativo.".into());
+                return Task::none();
+            }
+            self.composer_input.clear();
+            self.mention_menu_open = false;
+            self.slash_menu_open = false;
+            self.overview_open = false;
+            self.model_picker_open = false;
+            self.composer_notice = if self.composer_images.is_empty() {
+                None
+            } else {
+                Some("Mensagem enfileirada (imagens anexadas permanecem no compositor).".into())
+            };
+            let cid = self.active_conversation_id;
+            self.runtimes
+                .entry(cid)
+                .or_default()
+                .queued_prompts
+                .push_back(raw_prompt);
+            return Task::none();
+        }
+
         self.composer_input.clear();
         self.mention_menu_open = false;
         self.slash_menu_open = false;
         self.overview_open = false;
         self.model_picker_open = false;
+        self.composer_notice = None;
+        let images = std::mem::take(&mut self.composer_images);
+        let mentions = std::mem::take(&mut self.composer_mentions);
+        let cid = self.active_conversation_id;
+        self.dispatch_prompt_for_conv(cid, raw_prompt, images, mentions)
+    }
 
-        if self.composer_images.is_empty() {
+    fn dispatch_prompt_for_conv(
+        &mut self,
+        conv_id: usize,
+        raw_prompt: String,
+        images: Vec<AttachedImage>,
+        mentions: Vec<MentionTarget>,
+    ) -> Task<Message> {
+        if self.runtimes.get(&conv_id).is_some_and(|r| r.running) {
+            return Task::none();
+        }
+        let raw_prompt = raw_prompt.trim().to_string();
+        if raw_prompt.is_empty() && images.is_empty() {
+            return Task::none();
+        }
+
+        if images.is_empty() {
             if raw_prompt.eq_ignore_ascii_case("/clear") {
-                let cid = self.active_conversation_id;
-                let wk = self.worker_key_for_conv(cid);
+                let wk = self.worker_key_for_conv(conv_id);
                 let old_sid = self
-                    .active_conversation()
+                    .conversations
+                    .iter()
+                    .find(|c| c.id == conv_id)
                     .and_then(|c| c.agy_conversation_id.clone());
                 if let Some(sid) = old_sid {
                     self.loaded_sessions.remove(&(wk, sid));
                 }
-                if let Some(conv) = self.active_conversation_mut() {
+                if let Some(conv) = self.conversations.iter_mut().find(|c| c.id == conv_id) {
                     conv.messages.clear();
                     conv.artifacts.clear();
                     conv.active_artifact = None;
@@ -4769,22 +5002,28 @@ impl TucanoApp {
                     conv.title = "Nova conversa".into();
                     conv.updated_at = Some(Local::now().timestamp());
                 }
-                if let Some(rt) = self.runtimes.get_mut(&cid) {
+                if let Some(rt) = self.runtimes.get_mut(&conv_id) {
                     rt.context_used = 0;
                     rt.context_size = 0;
+                    rt.cancel_requested = false;
                     rt.queued_prompt = None;
+                    rt.queued_prompts.clear();
                     rt.pending_permission = None;
                 }
-                self.composer_mentions.clear();
                 self.persist_state();
-                self.ensure_session_for_active();
+                self.ensure_session_for_conv(conv_id);
                 return Task::none();
             }
 
             if raw_prompt.eq_ignore_ascii_case("/plan") {
                 self.mode = Mode::Plan;
-                if let Some(sid) = self.active_session_id() {
-                    let worker_key = self.worker_key_for_conv(self.active_conversation_id);
+                let sid_opt = self
+                    .conversations
+                    .iter()
+                    .find(|c| c.id == conv_id)
+                    .and_then(|c| c.agy_conversation_id.clone());
+                if let Some(sid) = sid_opt {
+                    let worker_key = self.worker_key_for_conv(conv_id);
                     self.send_acp(AcpCommand::SetConfig {
                         worker_key,
                         session_id: sid,
@@ -4805,7 +5044,12 @@ impl TucanoApp {
                     } else {
                         Some(name.to_string())
                     };
-                    let proj_id = self.active_project_id;
+                    let proj_id = self
+                        .conversations
+                        .iter()
+                        .find(|c| c.id == conv_id)
+                        .map(|c| c.project_id)
+                        .unwrap_or(self.active_project_id);
                     return self.update(Message::CreateWorktreeConversation(proj_id, task_name));
                 }
             }
@@ -4832,16 +5076,15 @@ impl TucanoApp {
             }
         }
 
-        let prompt = if raw_prompt.eq_ignore_ascii_case("/fix-errors") {
+        let is_fix_errors = raw_prompt.eq_ignore_ascii_case("/fix-errors");
+        let prompt = if is_fix_errors {
             let errs = self.build_lsp_errors_text();
             format!("Analise e corrija os seguintes diagnósticos LSP:\n\n{}", errs)
         } else {
-            raw_prompt
+            raw_prompt.clone()
         };
 
-        let images = std::mem::take(&mut self.composer_images);
-        let resources = self.resolve_mentions_to_resources(&prompt);
-        self.composer_mentions.clear();
+        let resources = self.resolve_mentions_to_resources_for_conv(conv_id, &prompt, &mentions);
 
         let chat_attachments: Vec<ChatAttachment> = images
             .iter()
@@ -4859,7 +5102,9 @@ impl TucanoApp {
             })
             .collect();
 
-        let display_text = if prompt.is_empty() && !chat_attachments.is_empty() {
+        let display_text = if is_fix_errors {
+            raw_prompt
+        } else if prompt.is_empty() && !chat_attachments.is_empty() {
             "Analise as imagens anexadas.".to_string()
         } else {
             prompt.clone()
@@ -4870,7 +5115,7 @@ impl TucanoApp {
             let agent_msg_id = self.alloc_id();
             let now = Local::now();
             let mode = self.mode;
-            if let Some(conv) = self.active_conversation_mut() {
+            if let Some(conv) = self.conversations.iter_mut().find(|c| c.id == conv_id) {
                 conv.messages.push(ChatMessage {
                     id: user_msg_id,
                     role: Role::User,
@@ -4898,55 +5143,55 @@ impl TucanoApp {
             return Task::none();
         }
 
-        let conv_id = self.active_conversation_id;
         let user_msg_id = self.alloc_id();
         let agent_msg_id = self.alloc_id();
         let now = Local::now();
         let mode = self.mode;
 
-        let existing_sid = if let Some(conv) = self.active_conversation_mut() {
-            if conv.title == "Nova conversa" {
-                let short: String = display_text.chars().take(34).collect();
-                conv.title = if display_text.chars().count() > 34 {
-                    format!("{}...", short)
-                } else {
-                    short
-                };
-            }
-            conv.messages.push(ChatMessage {
-                id: user_msg_id,
-                role: Role::User,
-                mode,
-                text: display_text,
-                attachments: chat_attachments,
-                work: None,
-                artifact_id: None,
-                created: now,
-                streaming: false,
-            });
-            conv.messages.push(ChatMessage {
-                id: agent_msg_id,
-                role: Role::Agent,
-                mode,
-                text: String::new(),
-                attachments: Vec::new(),
-                work: Some(WorkLog {
-                    seconds: 0.0,
-                    steps: Vec::new(),
-                    tool_ids: Vec::new(),
-                    thought: String::new(),
-                    expanded: false,
-                    tokens: None,
-                }),
-                artifact_id: None,
-                created: now,
-                streaming: true,
-            });
-            conv.updated_at = Some(now.timestamp());
-            conv.agy_conversation_id.clone()
-        } else {
-            None
-        };
+        let existing_sid =
+            if let Some(conv) = self.conversations.iter_mut().find(|c| c.id == conv_id) {
+                if conv.title == "Nova conversa" {
+                    let short: String = display_text.chars().take(34).collect();
+                    conv.title = if display_text.chars().count() > 34 {
+                        format!("{}...", short)
+                    } else {
+                        short
+                    };
+                }
+                conv.messages.push(ChatMessage {
+                    id: user_msg_id,
+                    role: Role::User,
+                    mode,
+                    text: display_text,
+                    attachments: chat_attachments,
+                    work: None,
+                    artifact_id: None,
+                    created: now,
+                    streaming: false,
+                });
+                conv.messages.push(ChatMessage {
+                    id: agent_msg_id,
+                    role: Role::Agent,
+                    mode,
+                    text: String::new(),
+                    attachments: Vec::new(),
+                    work: Some(WorkLog {
+                        seconds: 0.0,
+                        steps: Vec::new(),
+                        tool_ids: Vec::new(),
+                        thought: String::new(),
+                        expanded: false,
+                        tokens: None,
+                    }),
+                    artifact_id: None,
+                    created: now,
+                    streaming: true,
+                });
+                conv.updated_at = Some(now.timestamp());
+                conv.agy_conversation_id.clone()
+            } else {
+                None
+            };
 
         let payload = PromptPayload {
             text: prompt,
@@ -4956,6 +5201,7 @@ impl TucanoApp {
 
         let rt = self.runtimes.entry(conv_id).or_default();
         rt.running = true;
+        rt.cancel_requested = false;
         rt.turn_started = Some(Instant::now());
         rt.active_agent_msg_id = Some(agent_msg_id);
         rt.pending_permission = None;
@@ -5939,12 +6185,9 @@ mod tests {
             1,
             ConvRuntime {
                 running: false,
-                turn_started: None,
-                active_agent_msg_id: None,
-                pending_permission: None,
-                queued_prompt: None,
                 context_used: 4096,
                 context_size: 32000,
+                ..Default::default()
             },
         );
         app.persist_state();
@@ -6041,6 +6284,7 @@ mod tests {
                 }),
                 context_used: 10,
                 context_size: 100,
+                ..Default::default()
             },
         );
         app.active_conversation_id = 2;
@@ -7251,6 +7495,260 @@ mod tests {
         assert!(!conv.pinned);
         assert_eq!(conv.updated_at, None);
         assert!(conv.effective_updated_at() > 0);
+    }
+
+    #[test]
+    fn queued_prompt_during_active_turn_auto_dispatches_on_success() {
+        let td = TestDir::new("queue_auto_dispatch");
+        let mut app = test_app(&td.path);
+        app.agy_available = true;
+        app.acp_connected = true;
+        let (acp_tx, mut acp_rx) = mpsc::unbounded_channel();
+        app.acp_tx = Some(acp_tx);
+        app.conversations[0].agy_conversation_id = Some("sid-q1".into());
+        app.loaded_sessions
+            .insert((MAIN_WORKER.into(), "sid-q1".into()));
+
+        // Start turn 1
+        let _ = app.update(Message::ComposerChanged("Primeiro prompt".into()));
+        let _ = app.update(Message::SendPrompt);
+        assert!(app.is_active_running());
+        assert!(app.active_runtime().unwrap().queued_prompts.is_empty());
+
+        let mut sent_first = false;
+        while let Ok(cmd) = acp_rx.try_recv() {
+            if let AcpCommand::SendPrompt { payload, .. } = cmd {
+                if payload.text == "Primeiro prompt" {
+                    sent_first = true;
+                }
+            }
+        }
+        assert!(sent_first);
+
+        // User sends two prompts while turn 1 is still running -> queued in FIFO order
+        let _ = app.update(Message::ComposerChanged("Segundo prompt".into()));
+        let _ = app.update(Message::SendPrompt);
+        let _ = app.update(Message::ComposerChanged("Terceiro prompt".into()));
+        let _ = app.update(Message::SendPrompt);
+
+        assert!(app.composer_input.is_empty());
+        assert_eq!(app.active_runtime().unwrap().queued_prompts.len(), 2);
+        assert_eq!(
+            app.active_runtime().unwrap().queued_prompts.front().map(String::as_str),
+            Some("Segundo prompt")
+        );
+        // Nothing sent over ACP yet for queued prompts
+        assert!(acp_rx.try_recv().is_err());
+
+        // Turn 1 finishes cleanly -> automatically dispatches "Segundo prompt"
+        let _ = app.update(Message::Acp(AcpEvent::TurnFinished {
+            session_id: "sid-q1".into(),
+            stop_reason: "end_turn".into(),
+            total_tokens: Some(120),
+            error: None,
+        }));
+
+        assert!(app.is_active_running());
+        assert_eq!(app.active_runtime().unwrap().queued_prompts.len(), 1);
+        assert_eq!(
+            app.active_runtime().unwrap().queued_prompts.front().map(String::as_str),
+            Some("Terceiro prompt")
+        );
+
+        let mut sent_second = false;
+        while let Ok(cmd) = acp_rx.try_recv() {
+            if let AcpCommand::SendPrompt {
+                session_id,
+                payload,
+                ..
+            } = cmd
+            {
+                if session_id == "sid-q1" && payload.text == "Segundo prompt" {
+                    sent_second = true;
+                }
+            }
+        }
+        assert!(sent_second);
+        assert!(app.conversations[0]
+            .messages
+            .iter()
+            .any(|m| m.role == Role::User && m.text == "Segundo prompt"));
+
+        // Remove & Clear queue management works
+        let _ = app.update(Message::RemoveQueuedPrompt(0));
+        assert!(app.active_runtime().unwrap().queued_prompts.is_empty());
+    }
+
+    #[test]
+    fn cancel_turn_stop_turn_does_not_dispatch_queued_prompts() {
+        let td = TestDir::new("queue_cancel_turn");
+        let mut app = test_app(&td.path);
+        app.agy_available = true;
+        app.acp_connected = true;
+        let (acp_tx, mut acp_rx) = mpsc::unbounded_channel();
+        app.acp_tx = Some(acp_tx);
+        app.conversations[0].agy_conversation_id = Some("sid-q2".into());
+        app.loaded_sessions
+            .insert((MAIN_WORKER.into(), "sid-q2".into()));
+
+        // Start turn 1 and enqueue a follow-up prompt
+        let _ = app.update(Message::ComposerChanged("Prompt em curso".into()));
+        let _ = app.update(Message::SendPrompt);
+        while acp_rx.try_recv().is_ok() {}
+
+        let _ = app.update(Message::ComposerChanged("Prompt na fila".into()));
+        let _ = app.update(Message::SendPrompt);
+        assert_eq!(app.active_runtime().unwrap().queued_prompts.len(), 1);
+
+        // User clicks Parar (CancelTurn / stop_turn)
+        let _ = app.update(Message::CancelTurn);
+        let mut saw_cancel = false;
+        while let Ok(cmd) = acp_rx.try_recv() {
+            if matches!(cmd, AcpCommand::Cancel { .. }) {
+                saw_cancel = true;
+            }
+        }
+        assert!(saw_cancel);
+
+        // Even if TurnFinished arrives (cancelled or racing end_turn), queue must NOT auto-dispatch
+        let _ = app.update(Message::Acp(AcpEvent::TurnFinished {
+            session_id: "sid-q2".into(),
+            stop_reason: "cancelled".into(),
+            total_tokens: None,
+            error: None,
+        }));
+
+        assert!(!app.is_active_running());
+        assert_eq!(app.active_runtime().unwrap().queued_prompts.len(), 1);
+        assert_eq!(
+            app.active_runtime().unwrap().queued_prompts.front().map(String::as_str),
+            Some("Prompt na fila")
+        );
+        assert!(acp_rx.try_recv().is_err());
+        assert!(!app.conversations[0]
+            .messages
+            .iter()
+            .any(|m| m.role == Role::User && m.text == "Prompt na fila"));
+
+        // ClearQueuedPrompts empties the queue cleanly
+        let _ = app.update(Message::ClearQueuedPrompts);
+        assert!(app.active_runtime().unwrap().queued_prompts.is_empty());
+    }
+
+    #[test]
+    fn resend_prompt_for_message_resends_matching_preceding_user_prompt() {
+        let td = TestDir::new("resend_prompt");
+        let mut app = test_app(&td.path);
+        app.agy_available = true;
+        app.acp_connected = true;
+        let (acp_tx, mut acp_rx) = mpsc::unbounded_channel();
+        app.acp_tx = Some(acp_tx);
+        app.conversations[0].agy_conversation_id = Some("sid-resend".into());
+        app.loaded_sessions
+            .insert((MAIN_WORKER.into(), "sid-resend".into()));
+
+        let now = Local::now();
+        app.conversations[0].messages = vec![
+            ChatMessage {
+                id: 101,
+                role: Role::User,
+                mode: Mode::Auto,
+                text: "Primeiro pedido".into(),
+                attachments: Vec::new(),
+                work: None,
+                artifact_id: None,
+                created: now,
+                streaming: false,
+            },
+            ChatMessage {
+                id: 102,
+                role: Role::Agent,
+                mode: Mode::Auto,
+                text: "Primeira resposta".into(),
+                attachments: Vec::new(),
+                work: None,
+                artifact_id: None,
+                created: now,
+                streaming: false,
+            },
+            ChatMessage {
+                id: 103,
+                role: Role::User,
+                mode: Mode::Auto,
+                text: "Segundo pedido".into(),
+                attachments: Vec::new(),
+                work: None,
+                artifact_id: None,
+                created: now,
+                streaming: false,
+            },
+            ChatMessage {
+                id: 104,
+                role: Role::Agent,
+                mode: Mode::Auto,
+                text: "Segunda resposta".into(),
+                attachments: Vec::new(),
+                work: None,
+                artifact_id: None,
+                created: now,
+                streaming: false,
+            },
+        ];
+
+        // Preserve any unfinished composer draft while resending an earlier prompt
+        app.composer_input = "rascunho em edição".into();
+        let _ = app.update(Message::ResendPromptForMessage(102));
+
+        assert!(app.is_active_running());
+        assert_eq!(app.composer_input, "rascunho em edição");
+        let mut resent_text = None;
+        while let Ok(cmd) = acp_rx.try_recv() {
+            if let AcpCommand::SendPrompt { payload, .. } = cmd {
+                resent_text = Some(payload.text);
+            }
+        }
+        assert_eq!(resent_text.as_deref(), Some("Primeiro pedido"));
+
+        // While a turn is running, ResendPromptForMessage is ignored
+        let msg_count = app.conversations[0].messages.len();
+        let _ = app.update(Message::ResendPromptForMessage(104));
+        assert_eq!(app.conversations[0].messages.len(), msg_count);
+        assert!(acp_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn parse_slash_segments_detects_commands_and_ignores_paths_and_urls() {
+        assert_eq!(
+            parse_slash_segments("/plan organizar backlog"),
+            vec![
+                PromptSegment::Command("/plan"),
+                PromptSegment::Text(" organizar backlog"),
+            ]
+        );
+        assert_eq!(
+            parse_slash_segments("Rode /review e depois /fix-errors."),
+            vec![
+                PromptSegment::Text("Rode "),
+                PromptSegment::Command("/review"),
+                PromptSegment::Text(" e depois "),
+                PromptSegment::Command("/fix-errors"),
+                PromptSegment::Text("."),
+            ]
+        );
+        assert_eq!(
+            parse_slash_segments("/diff"),
+            vec![PromptSegment::Command("/diff")]
+        );
+        // Must NOT match URLs, relative file paths, Unix paths, numeric slashes, or comments
+        let plain = "Veja https://example.com/plan, src/ui/chat.rs, /usr/local/bin, /123 e //nota";
+        assert_eq!(
+            parse_slash_segments(plain),
+            vec![PromptSegment::Text(plain)]
+        );
+        assert_eq!(
+            preview_queued_prompt("  linha 1\n   linha 2  "),
+            "linha 1 linha 2"
+        );
     }
 }
 

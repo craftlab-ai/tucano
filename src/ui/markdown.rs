@@ -1,11 +1,14 @@
 //! Lightweight Markdown renderer for `iced 0.13` supporting headings, lists,
 //! fenced code blocks, bold text, inline code chips, and clickable links.
 
-use iced::widget::{column, container, rich_text, row, span, text};
-use iced::{Border, Element, Length};
+use iced::widget::{
+    button, column, container, horizontal_space, rich_text, row, rule, span, text,
+};
+use iced::{Alignment, Border, Element, Length};
 
 use crate::state::Message;
-use crate::theme::{boxed, Palette, MEDIUM, MONO, SEMIBOLD};
+use crate::theme::{boxed, hairline, icon_btn, Palette, MEDIUM, MONO, SEMIBOLD};
+use crate::ui::icons::{icon, Icon};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InlineToken<'a> {
@@ -107,27 +110,48 @@ fn find_balanced_paren_end(s: &str) -> Option<usize> {
     None
 }
 
-pub fn view<'a>(body: &'a str, p: Palette) -> Element<'a, Message> {
+pub fn code_block_label(lang: &str) -> &str {
+    let trimmed = lang.trim();
+    if trimmed.is_empty() {
+        "código"
+    } else {
+        trimmed
+    }
+}
+
+pub fn code_block_copy_id(msg_id: usize, block_idx: usize) -> usize {
+    let high_bit = 1usize << (usize::BITS - 1);
+    let msg_part = (msg_id & 0xFFFF) << 12;
+    let blk_part = block_idx & 0xFFF;
+    high_bit | msg_part | blk_part
+}
+
+pub fn view<'a>(
+    body: &'a str,
+    msg_id: usize,
+    copied_id: Option<usize>,
+    p: Palette,
+) -> Element<'a, Message> {
     let mut blocks = column![].spacing(6).width(Length::Fill);
     let mut in_code = false;
     let mut code_lang = String::new();
     let mut code_buf = Vec::<&str>::new();
+    let mut block_idx = 0usize;
 
     for line in body.lines() {
         if let Some(fence) = line.trim_start().strip_prefix("```") {
             if in_code {
                 let code_text = code_buf.join("\n");
-                let mut code_col = column![].spacing(4);
-                if !code_lang.is_empty() {
-                    code_col = code_col.push(text(code_lang.clone()).size(10.5).font(MONO).color(p.muted));
-                }
-                code_col = code_col.push(text(code_text).size(12.0).font(MONO).color(p.code_text));
-                blocks = blocks.push(
-                    container(code_col)
-                        .padding([8, 12])
-                        .width(Length::Fill)
-                        .style(boxed(p.surface, p.border, 8.0)),
-                );
+                let copy_id = code_block_copy_id(msg_id, block_idx);
+                let is_copied = copied_id == Some(copy_id);
+                blocks = blocks.push(code_block_view(
+                    &code_lang,
+                    code_text,
+                    copy_id,
+                    is_copied,
+                    p,
+                ));
+                block_idx += 1;
                 code_buf.clear();
                 code_lang.clear();
                 in_code = false;
@@ -173,15 +197,66 @@ pub fn view<'a>(body: &'a str, p: Palette) -> Element<'a, Message> {
     }
 
     if in_code && !code_buf.is_empty() {
-        blocks = blocks.push(
-            container(text(code_buf.join("\n")).size(12.0).font(MONO).color(p.code_text))
-                .padding([8, 12])
-                .width(Length::Fill)
-                .style(boxed(p.surface, p.border, 8.0)),
-        );
+        let copy_id = code_block_copy_id(msg_id, block_idx);
+        let is_copied = copied_id == Some(copy_id);
+        blocks = blocks.push(code_block_view(
+            &code_lang,
+            code_buf.join("\n"),
+            copy_id,
+            is_copied,
+            p,
+        ));
     }
 
     blocks.into()
+}
+
+fn code_block_view<'a>(
+    lang: &str,
+    code_text: String,
+    copy_id: usize,
+    is_copied: bool,
+    p: Palette,
+) -> Element<'a, Message> {
+    let lang_label = code_block_label(lang).to_string();
+    let copy_btn = button(
+        row![
+            icon(
+                if is_copied { Icon::Check } else { Icon::Copy },
+                11.5,
+                if is_copied { p.ok } else { p.muted },
+            ),
+            text(if is_copied { "Copiado" } else { "Copiar" })
+                .size(11.0)
+                .color(if is_copied { p.ok } else { p.muted }),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center),
+    )
+    .padding([2, 6])
+    .style(icon_btn(p))
+    .on_press(Message::CopyText(copy_id, code_text.clone()));
+
+    let header = container(
+        row![
+            text(lang_label).size(10.5).font(MONO).color(p.muted),
+            horizontal_space(),
+            copy_btn,
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    )
+    .padding([4, 10])
+    .width(Length::Fill);
+
+    let body = container(text(code_text).size(12.0).font(MONO).color(p.code_text))
+        .padding([8, 12])
+        .width(Length::Fill);
+
+    container(column![header, rule::Rule::horizontal(1).style(hairline(p)), body])
+        .width(Length::Fill)
+        .style(boxed(p.surface, p.border, 8.0))
+        .into()
 }
 
 fn rich_line<'a>(
@@ -287,5 +362,20 @@ mod tests {
                 url: "https://en.wikipedia.org/wiki/Rust_(programming_language)",
             }]
         );
+    }
+
+    #[test]
+    fn code_block_label_and_copy_id_are_well_formed() {
+        assert_eq!(code_block_label(""), "código");
+        assert_eq!(code_block_label("   "), "código");
+        assert_eq!(code_block_label("rust"), "rust");
+        assert_eq!(code_block_label("  ts  "), "ts");
+
+        let id0 = code_block_copy_id(10, 0);
+        let id1 = code_block_copy_id(10, 1);
+        let id_other = code_block_copy_id(11, 0);
+        assert_ne!(id0, 10);
+        assert_ne!(id0, id1);
+        assert_ne!(id0, id_other);
     }
 }

@@ -1,6 +1,7 @@
 //! Domain types. Nothing here is pre-populated with fake content:
 //! every conversation, step and artifact is created from real local actions.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -223,10 +224,12 @@ pub const SLASH_COMMANDS: [SlashItem; 7] = [
 #[derive(Debug, Clone, Default)]
 pub struct ConvRuntime {
     pub running: bool,
+    pub cancel_requested: bool,
     pub turn_started: Option<Instant>,
     pub active_agent_msg_id: Option<usize>,
     pub pending_permission: Option<crate::acp::PendingPermission>,
     pub queued_prompt: Option<crate::acp::PromptPayload>,
+    pub queued_prompts: VecDeque<String>,
     pub context_used: u64,
     pub context_size: u64,
 }
