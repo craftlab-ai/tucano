@@ -36,14 +36,22 @@ pub fn center_header<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message>
             ));
     }
 
+    let proj_max = if app.panel_open { 12 } else { 18 };
+    let conv_max = if app.panel_open { 18 } else { 28 };
     left = left
-        .push(text(truncate_tail(proj_name, 18)).size(13).color(p.muted))
-        .push(text("/").size(13).color(p.muted))
         .push(
-            text(truncate_tail(conv_title, 26))
+            text(truncate_tail(proj_name, proj_max))
+                .size(13)
+                .color(p.muted)
+                .wrapping(text::Wrapping::None),
+        )
+        .push(text("/").size(13).color(p.muted).wrapping(text::Wrapping::None))
+        .push(
+            text(truncate_tail(conv_title, conv_max))
                 .size(13)
                 .font(MEDIUM)
-                .color(p.text),
+                .color(p.text)
+                .wrapping(text::Wrapping::None),
         );
 
     let wt_branch = app
@@ -85,36 +93,38 @@ pub fn center_header<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message>
     let fork_btn = button(
         row![
             icon(Icon::Fork, 13.5, p.muted),
-            text("Fork").size(12),
+            text("Fork").size(12).wrapping(text::Wrapping::None),
         ]
         .spacing(5)
         .align_y(Alignment::Center),
     )
-    .padding([5, 9])
+    .padding([5, 8])
     .style(tab_btn(p, false))
     .on_press(Message::ForkConversation);
 
     let overview_btn = button(
         row![
             icon(Icon::Overview, 14.0, if app.overview_open { p.text } else { p.muted }),
-            text("Visão Geral").size(12),
+            text("Visão Geral").size(12).wrapping(text::Wrapping::None),
         ]
-        .spacing(6)
+        .spacing(5)
         .align_y(Alignment::Center),
     )
-    .padding([5, 9])
+    .padding([5, 8])
     .style(tab_btn(p, app.overview_open))
     .on_press(Message::ToggleOverview);
 
     let panel_btn = button(
         row![
             icon(Icon::PanelRight, 14.0, if app.panel_open { p.text } else { p.muted }),
-            text(if app.panel_open { "Painel" } else { "Abrir painel" }).size(12),
+            text(if app.panel_open { "Painel" } else { "Abrir painel" })
+                .size(12)
+                .wrapping(text::Wrapping::None),
         ]
-        .spacing(6)
+        .spacing(5)
         .align_y(Alignment::Center),
     )
-    .padding([5, 9])
+    .padding([5, 8])
     .style(tab_btn(p, app.panel_open))
     .on_press(Message::TogglePanel);
 
@@ -135,7 +145,7 @@ pub fn center_header<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message>
                 button(
                     row![
                         icon(Icon::GitMerge, 12.5, p.text),
-                        text("Mesclar").size(11.5),
+                        text("Mesclar").size(11.5).wrapping(text::Wrapping::None),
                     ]
                     .spacing(4)
                     .align_y(Alignment::Center),
@@ -148,7 +158,10 @@ pub fn center_header<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message>
                 button(
                     row![
                         icon(Icon::Trash, 12.0, p.minus),
-                        text("Limpar").size(11.5).color(p.minus),
+                        text("Limpar")
+                            .size(11.5)
+                            .color(p.minus)
+                            .wrapping(text::Wrapping::None),
                     ]
                     .spacing(4)
                     .align_y(Alignment::Center),

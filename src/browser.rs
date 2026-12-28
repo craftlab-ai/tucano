@@ -13,10 +13,55 @@ use tokio::net::{TcpListener, TcpStream};
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BrowserViewport {
+    #[default]
+    Desktop,
+    Mobile,
+}
+
+impl BrowserViewport {
+    pub fn dimensions(self) -> (u32, u32) {
+        match self {
+            Self::Desktop => (1280, 800),
+            Self::Mobile => (390, 844),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Desktop => "Desktop (1280x800)",
+            Self::Mobile => "Mobile (390x844)",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BrowserCapture {
     pub url: String,
     pub png_bytes: Vec<u8>,
+    pub viewport: BrowserViewport,
+}
+
+/// Extrai a última URL `http://localhost:PORT...` ou `http://127.0.0.1:PORT...` de um texto.
+pub fn extract_localhost_url(text: &str) -> Option<String> {
+    let mut found = None;
+    for token in text.split_whitespace() {
+        let cleaned = token.trim_matches(|c: char| {
+            matches!(c, '"' | '\'' | '(' | ')' | '[' | ']' | '<' | '>' | ',' | ';')
+        });
+        let rest = cleaned
+            .strip_prefix("http://localhost:")
+            .or_else(|| cleaned.strip_prefix("http://127.0.0.1:"));
+        if let Some(after) = rest {
+            let port_digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if !port_digits.is_empty() && port_digits.parse::<u16>().is_ok() {
+                let url = cleaned.trim_end_matches('.');
+                found = Some(url.to_string());
+            }
+        }
+    }
+    found
 }
 
 pub fn find_chromium_binary() -> Option<PathBuf> {
@@ -231,8 +276,12 @@ async fn cdp_call(
 }
 
 /// Captura um preview PNG real de uma URL via Edge/Chrome headless (CDP).
-pub async fn capture_page_preview(raw_url: String) -> Result<BrowserCapture, String> {
+pub async fn capture_page_preview(
+    raw_url: String,
+    viewport: BrowserViewport,
+) -> Result<BrowserCapture, String> {
     let url = normalize_url(&raw_url)?;
+    let (vp_w, vp_h) = viewport.dimensions();
     let bin = find_chromium_binary().ok_or_else(|| {
         "Microsoft Edge ou Google Chrome não encontrado para capturar o preview.".to_string()
     })?;
@@ -246,7 +295,7 @@ pub async fn capture_page_preview(raw_url: String) -> Result<BrowserCapture, Str
         "--disable-gpu",
         "--no-first-run",
         "--no-default-browser-check",
-        "--window-size=1024,680",
+        &format!("--window-size={},{}", vp_w, vp_h),
         &format!("--remote-debugging-port={}", port),
         &format!("--user-data-dir={}", user_data_dir.display()),
         "about:blank",
@@ -288,11 +337,23 @@ pub async fn capture_page_preview(raw_url: String) -> Result<BrowserCapture, Str
             ws_path.ok_or_else(|| "Tempo esgotado aguardando porta CDP.".to_string())?;
         let mut ws = connect_cdp_ws(port, &ws_path).await?;
         let _ = cdp_call(&mut ws, 1, "Page.enable", json!({})).await;
-        cdp_call(&mut ws, 2, "Page.navigate", json!({ "url": url })).await?;
+        let _ = cdp_call(
+            &mut ws,
+            2,
+            "Emulation.setDeviceMetricsOverride",
+            json!({
+                "width": vp_w,
+                "height": vp_h,
+                "deviceScaleFactor": 1,
+                "mobile": viewport == BrowserViewport::Mobile,
+            }),
+        )
+        .await;
+        cdp_call(&mut ws, 3, "Page.navigate", json!({ "url": url })).await?;
         tokio::time::sleep(Duration::from_millis(800)).await;
         let shot = cdp_call(
             &mut ws,
-            3,
+            4,
             "Page.captureScreenshot",
             json!({ "format": "png" }),
         )
@@ -307,6 +368,7 @@ pub async fn capture_page_preview(raw_url: String) -> Result<BrowserCapture, Str
         Ok(BrowserCapture {
             url: url.clone(),
             png_bytes,
+            viewport,
         })
     }
     .await;
@@ -345,5 +407,20 @@ mod tests {
             .map(|(i, b)| b ^ mask[i % 4])
             .collect();
         assert_eq!(decoded, b"hi");
+    }
+
+    #[test]
+    fn extracts_localhost_url_and_viewport_dimensions() {
+        assert_eq!(
+            extract_localhost_url("Local: http://localhost:5173/app, ready."),
+            Some("http://localhost:5173/app".to_string())
+        );
+        assert_eq!(
+            extract_localhost_url("Listening on http://127.0.0.1:3000."),
+            Some("http://127.0.0.1:3000".to_string())
+        );
+        assert_eq!(extract_localhost_url("no urls here"), None);
+        assert_eq!(BrowserViewport::Desktop.dimensions(), (1280, 800));
+        assert_eq!(BrowserViewport::Mobile.dimensions(), (390, 844));
     }
 }

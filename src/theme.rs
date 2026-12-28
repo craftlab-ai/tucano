@@ -60,6 +60,10 @@ pub struct Palette {
     pub accent: Color,
     pub accent_hover: Color,
     pub on_accent: Color,
+    pub stop_bg: Color,
+    pub stop_hover: Color,
+    pub stop_border: Color,
+    pub stop_fg: Color,
 }
 
 fn hex(rgb: u32) -> Color {
@@ -99,6 +103,10 @@ impl Palette {
                 accent: hex(0xF97316),
                 accent_hover: hex(0xFB923C),
                 on_accent: hex(0xFFFFFF),
+                stop_bg: hex(0x351C1F),
+                stop_hover: hex(0x472327),
+                stop_border: hex(0x5A272C),
+                stop_fg: hex(0xEF4444),
             },
             ThemeMode::Light => Self {
                 bg: hex(0xFFFFFF),
@@ -130,6 +138,10 @@ impl Palette {
                 accent: hex(0xEA580C),
                 accent_hover: hex(0xF97316),
                 on_accent: hex(0xFFFFFF),
+                stop_bg: hex(0xFEE2E2),
+                stop_hover: hex(0xFECACA),
+                stop_border: hex(0xFCA5A5),
+                stop_fg: hex(0xDC2626),
             },
         }
     }
@@ -171,11 +183,24 @@ pub fn chip(bg: Color, radius: f32) -> impl Fn(&Theme) -> container::Style {
 pub fn composer(p: Palette) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(p.surface.into()),
-        border: border(p.border, 1.0, 16.0),
+        border: border(p.border, 1.0, 18.0),
         shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.18),
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.22),
             offset: Vector::new(0.0, 2.0),
-            blur_radius: 10.0,
+            blur_radius: 12.0,
+        },
+        ..Default::default()
+    }
+}
+
+pub fn popover_card(p: Palette) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(p.surface.into()),
+        border: border(p.border, 1.0, 12.0),
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.32),
+            offset: Vector::new(0.0, 6.0),
+            blur_radius: 18.0,
         },
         ..Default::default()
     }
@@ -262,6 +287,22 @@ pub fn send_btn(p: Palette, enabled: bool) -> impl Fn(&Theme, button::Status) ->
         } else {
             btn(Some(p.pill), p.muted, p.border, 999.0)
         }
+    }
+}
+
+/// Circular stop button (active turn).
+pub fn stop_btn(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, s| {
+        btn(
+            Some(if hovered(s) {
+                p.stop_hover
+            } else {
+                p.stop_bg
+            }),
+            p.stop_fg,
+            p.stop_border,
+            999.0,
+        )
     }
 }
 

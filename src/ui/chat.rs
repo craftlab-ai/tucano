@@ -6,15 +6,15 @@ use iced::widget::{
 use iced::{Alignment, Border, Color, Element, Length, Padding};
 
 use crate::agy::effort_label_pt;
-use crate::model::{ChatMessage, Conversation, PanelTab, Review, Role};
+use crate::model::{ChatMessage, Conversation, MentionTarget, Mode, PanelTab, Review, Role};
 use crate::state::{
-    format_msg_timestamp, parse_slash_segments, preview_queued_prompt, prompt_preceding_message,
-    Message, PromptSegment, QuickKind, TucanoApp,
+    composer_input_id, format_msg_timestamp, parse_slash_segments, preview_queued_prompt,
+    prompt_preceding_message, Message, PromptSegment, QuickKind, TucanoApp,
 };
 use crate::theme::{
-    bare_btn, bare_input, boxed, card_btn, chip, composer, hairline, icon_btn, primary_btn,
-    row_btn, search_input, secondary_btn, selector_btn, send_btn, tab_btn, thin_scroll, Palette,
-    MEDIUM, MONO, SEMIBOLD,
+    bare_btn, bare_input, boxed, card_btn, chip, composer, hairline, icon_btn, popover_card,
+    primary_btn, row_btn, search_input, secondary_btn, selector_btn, send_btn, stop_btn, tab_btn,
+    thin_scroll, Palette, MEDIUM, MONO, SEMIBOLD,
 };
 use crate::ui::icons::{icon, Icon};
 use crate::ui::markdown;
@@ -80,6 +80,12 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
     }
     if app.model_picker_open {
         body_area = stack![body_area, model_picker_overlay(app, p)]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+    }
+    if app.context_menu_open {
+        body_area = stack![body_area, context_menu_overlay(p)]
             .width(Length::Fill)
             .height(Length::Fill)
             .into();
@@ -722,6 +728,62 @@ fn model_picker_overlay<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Messa
     mouse_area(backdrop).on_press(Message::PopupEscape).into()
 }
 
+fn context_menu_overlay<'a>(p: Palette) -> Element<'a, Message> {
+    let menu_item = |ic: Icon, label: &'static str, msg: Message| -> Element<'a, Message> {
+        button(
+            row![
+                icon(ic, 14.5, p.text_2),
+                text(label).size(13.0).color(p.text),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([8, 10])
+        .style(row_btn(p, false))
+        .on_press(msg)
+        .into()
+    };
+
+    let card = mouse_area(
+        container(
+            column![
+                container(text("Adicionar contexto").size(11.5).color(p.muted))
+                    .padding([5, 10]),
+                menu_item(Icon::Paperclip, "Arquivos", Message::AttachFileToComposer),
+                menu_item(Icon::Folder, "Pasta", Message::AttachFolderToComposer),
+                menu_item(Icon::AtSign, "Menções", Message::TriggerComposerMentions),
+                menu_item(Icon::ActionSquare, "Ações", Message::TriggerComposerActions),
+                menu_item(Icon::Globe, "Navegador", Message::ContextActionBrowser),
+            ]
+            .spacing(1),
+        )
+        .width(214)
+        .padding(6)
+        .style(popover_card(p)),
+    )
+    .on_press(Message::Noop);
+
+    let anchor_row = container(card)
+        .max_width(740)
+        .width(Length::Fill)
+        .align_x(Alignment::Start);
+
+    let backdrop = container(anchor_row)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::End)
+        .padding(Padding {
+            top: 0.0,
+            right: 24.0,
+            bottom: 6.0,
+            left: 24.0,
+        });
+
+    mouse_area(backdrop).on_press(Message::PopupEscape).into()
+}
+
 fn composer_box<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
     let running = app.is_active_running();
     let has_text = !app.composer_input.trim().is_empty();
@@ -735,39 +797,50 @@ fn composer_box<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         },
         &app.composer_input,
     )
+    .id(composer_input_id())
     .on_input(Message::ComposerChanged)
     .on_submit(Message::SendPrompt)
     .padding([6, 4])
     .size(13.5)
     .style(bare_input(p));
 
-    let attach_btn = button(icon(Icon::Plus, 15.0, p.muted))
-        .padding([5, 7])
-        .style(selector_btn(p))
-        .on_press(Message::AttachFileToComposer);
+    let attach_btn = button(icon(
+        Icon::Plus,
+        15.5,
+        if app.context_menu_open {
+            p.text
+        } else {
+            p.muted
+        },
+    ))
+    .padding([6, 8])
+    .style(tab_btn(p, app.context_menu_open))
+    .on_press(Message::ToggleContextMenu);
 
-    let img_btn = button(icon(Icon::Image, 14.0, p.muted))
-        .padding([5, 7])
-        .style(selector_btn(p))
-        .on_press(Message::AttachImageFile);
+    let (model_name, effort_opt) = app.selected_model_parts();
+    let mut model_row = row![text(model_name).size(12.5).font(MEDIUM).color(p.text)]
+        .spacing(6)
+        .align_y(Alignment::Center);
+    if let Some(eff) = effort_opt {
+        model_row = model_row.push(text(eff).size(12.0).color(p.muted));
+    }
+    model_row = model_row.push(icon(Icon::ChevronDown, 12.0, p.muted));
 
-    let model_btn = button(
-        row![
-            icon(Icon::Sparkle, 13.0, p.accent),
-            text(app.selected_model_display()).size(12).font(MEDIUM),
-            icon(Icon::ChevronDown, 12.0, p.muted),
-        ]
-        .spacing(5)
-        .align_y(Alignment::Center),
-    )
-    .padding([5, 9])
-    .style(tab_btn(p, app.model_picker_open))
-    .on_press(Message::ToggleModelPicker);
+    let model_btn = button(model_row)
+        .padding([5, 9])
+        .style(tab_btn(p, app.model_picker_open))
+        .on_press(Message::ToggleModelPicker);
+
+    let shield_color = match app.mode {
+        Mode::Auto => p.accent,
+        Mode::Plan => p.plan_text,
+        Mode::AcceptEdits | Mode::Default => p.muted,
+    };
 
     let mode_btn = button(
         row![
-            text(app.mode.label()).size(12).font(MEDIUM),
-            icon(Icon::ChevronDown, 12.0, p.muted),
+            icon(Icon::Shield, 13.5, shield_color),
+            text(app.mode.label()).size(12.0).font(MEDIUM).color(p.text_2),
         ]
         .spacing(5)
         .align_y(Alignment::Center),
@@ -777,12 +850,13 @@ fn composer_box<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
     .on_press(Message::ToggleMode);
 
     let send_el: Element<'a, Message> = if running {
-        let stop_btn = button(container(icon(Icon::Stop, 12.0, p.on_accent)).center(Length::Fill))
-            .width(28)
-            .height(28)
-            .padding(0)
-            .style(send_btn(p, true))
-            .on_press(Message::CancelTurn);
+        let stop_button =
+            button(container(icon(Icon::Stop, 11.5, p.stop_fg)).center(Length::Fill))
+                .width(30)
+                .height(30)
+                .padding(0)
+                .style(stop_btn(p))
+                .on_press(Message::CancelTurn);
 
         if has_text {
             let queue_btn = button(
@@ -797,25 +871,25 @@ fn composer_box<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
             .style(secondary_btn(p))
             .on_press(Message::SendPrompt);
 
-            row![queue_btn, stop_btn]
+            row![queue_btn, stop_button]
                 .spacing(6)
                 .align_y(Alignment::Center)
                 .into()
         } else {
-            stop_btn.into()
+            stop_button.into()
         }
     } else if can_send {
         button(container(icon(Icon::ArrowUp, 14.0, p.on_accent)).center(Length::Fill))
-            .width(28)
-            .height(28)
+            .width(30)
+            .height(30)
             .padding(0)
             .style(send_btn(p, true))
             .on_press(Message::SendPrompt)
             .into()
     } else {
         button(container(icon(Icon::ArrowUp, 14.0, p.muted)).center(Length::Fill))
-            .width(28)
-            .height(28)
+            .width(30)
+            .height(30)
             .padding(0)
             .style(send_btn(p, false))
             .into()
@@ -823,7 +897,6 @@ fn composer_box<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
 
     let toolbar = row![
         attach_btn,
-        img_btn,
         model_btn,
         horizontal_space(),
         mode_btn,
@@ -855,23 +928,27 @@ fn composer_box<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
             );
         }
         for (idx, m) in app.composer_mentions.iter().enumerate() {
-            strip = strip.push(
-                container(
-                    row![
-                        text(m.chip_label())
-                            .size(10.5)
-                            .font(MONO)
-                            .color(p.plan_text),
-                        button(icon(Icon::Close, 10.0, p.muted))
-                            .padding([1, 2])
-                            .style(icon_btn(p))
-                            .on_press(Message::RemoveComposerMention(idx)),
-                    ]
-                    .spacing(4)
-                    .align_y(Alignment::Center),
+            let mut chip_row = row![].spacing(4).align_y(Alignment::Center);
+            if matches!(m, MentionTarget::Directory(..)) {
+                chip_row = chip_row.push(icon(Icon::Folder, 11.0, p.plan_text));
+            }
+            chip_row = chip_row
+                .push(
+                    text(m.chip_label())
+                        .size(10.5)
+                        .font(MONO)
+                        .color(p.plan_text),
                 )
-                .padding([3, 7])
-                .style(chip(p.plan_bg, 5.0)),
+                .push(
+                    button(icon(Icon::Close, 10.0, p.muted))
+                        .padding([1, 2])
+                        .style(icon_btn(p))
+                        .on_press(Message::RemoveComposerMention(idx)),
+                );
+            strip = strip.push(
+                container(chip_row)
+                    .padding([3, 7])
+                    .style(chip(p.plan_bg, 5.0)),
             );
         }
         composer_col = composer_col.push(
@@ -890,7 +967,7 @@ fn composer_box<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
     composer_col = composer_col.push(input).push(toolbar);
 
     let card = container(composer_col)
-        .padding([10, 14])
+        .padding([11, 14])
         .max_width(740)
         .width(Length::Fill)
         .style(composer(p));

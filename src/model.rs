@@ -155,6 +155,7 @@ pub struct ChatAttachment {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MentionTarget {
     File(PathBuf, String),
+    Directory(PathBuf, String),
     GitDiff,
     LspErrors,
 }
@@ -163,6 +164,7 @@ impl MentionTarget {
     pub fn chip_label(&self) -> String {
         match self {
             Self::File(_, rel) => format!("@{}", rel),
+            Self::Directory(_, rel) => format!("@{}/", rel.trim_end_matches('/')),
             Self::GitDiff => "@diff".into(),
             Self::LspErrors => "@erros".into(),
         }

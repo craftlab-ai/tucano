@@ -76,6 +76,13 @@ No momento não há bugs abertos catalogados. Quando um novo problema for identi
 - **Correção & arquivos:** Criado `TucanoApp::shows_artifact_pane(&self)` (`self.panel_open && matches!(self.page, Page::Conversation)`) em `src/state.rs`, aplicado no layout em `src/ui/mod.rs` e garantida a troca automática para `Page::Conversation` ao abrir um arquivo em `open_file_in_editor`.
 - **Prevenção / teste:** Teste unitário `artifact_pane_hidden_on_system_pages_and_restored_on_conversation` em `src/state.rs`.
 
+### 10. Compressão de botões na topbar (~1152px) e linhas fantasma após `\r` no ConPTY
+- **Data / Versão:** `2026-12-28` (pós-`v0.10.0`)
+- **Sintoma:** Em janelas mais estreitas (~1152px com painel lateral em `520px`), os labels da topbar (`Painel`, `Visão Geral`, `Fork`) podiam quebrar verticalmente; no Terminal ConPTY, barras de progresso usando `\r` + `\x1b[K` deixavam caracteres antigos sobrando na linha.
+- **Causa raiz:** Botões em `src/ui/topbar.rs` não definiam `text::Wrapping::None` nem truncamento adaptativo do breadcrumb; o parser CSI em `src/pty.rs` tratava apenas `m` (SGR), ignorando `K`, `G` e `2J`/`3J`.
+- **Correção & arquivos:** Aplicado `Wrapping::None` + truncamento adaptativo em `src/ui/topbar.rs`; adicionado suporte a CSI `K`, `G` e `2J`/`3J` + `has_output()` em `src/pty.rs`.
+- **Prevenção / teste:** Teste unitário `handles_erase_in_line_and_cursor_horizontal_absolute` em `src/pty.rs` e `scripts/verify.ps1`.
+
 ---
 
 ## Armadilhas Técnicas (Pitfalls) — Não Regredir

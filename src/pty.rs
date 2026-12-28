@@ -147,6 +147,10 @@ impl TerminalBuffer {
         }
     }
 
+    pub fn has_output(&self) -> bool {
+        !self.lines.is_empty() || !self.cur_line.is_empty()
+    }
+
     pub fn visible_lines(&self) -> Vec<TermLine> {
         let mut out: Vec<TermLine> = self.lines.iter().cloned().collect();
         if !self.cur_line.is_empty() || out.is_empty() {
@@ -179,8 +183,19 @@ impl TerminalBuffer {
             ParseState::Csi(buf) => {
                 if ('@'..='~').contains(&ch) {
                     let seq = std::mem::take(buf);
-                    if ch == 'm' {
-                        self.apply_sgr(&seq);
+                    match ch {
+                        'm' => self.apply_sgr(&seq),
+                        'K' => self.erase_in_line(&seq),
+                        'G' => {
+                            let col = seq.parse::<usize>().unwrap_or(1).saturating_sub(1);
+                            self.cursor_col = col;
+                        }
+                        'J' if seq == "2" || seq == "3" => {
+                            self.lines.clear();
+                            self.cur_line.clear();
+                            self.cursor_col = 0;
+                        }
+                        _ => {}
                     }
                     self.state = ParseState::Normal;
                 } else {
@@ -224,6 +239,26 @@ impl TerminalBuffer {
         self.lines.push_back(line);
         while self.lines.len() > MAX_BUFFER_LINES {
             self.lines.pop_front();
+        }
+    }
+
+    fn erase_in_line(&mut self, param: &str) {
+        match param {
+            "" | "0" => {
+                if self.cursor_col < self.cur_line.len() {
+                    self.cur_line.truncate(self.cursor_col);
+                }
+            }
+            "1" => {
+                let end = (self.cursor_col + 1).min(self.cur_line.len());
+                for cell in &mut self.cur_line[..end] {
+                    *cell = (' ', self.style);
+                }
+            }
+            "2" => {
+                self.cur_line.clear();
+            }
+            _ => {}
         }
     }
 
@@ -582,5 +617,26 @@ mod tests {
         assert_eq!(lines[3].spans[0].text, "BgPlusBlue");
         assert_eq!(lines[3].spans[0].style.fg, AnsiColor::Blue);
         assert!(!lines[3].spans[0].style.bold);
+    }
+
+    #[test]
+    fn handles_erase_in_line_and_cursor_horizontal_absolute() {
+        let mut buf = TerminalBuffer::new();
+        assert!(!buf.has_output());
+        buf.feed(b"Downloading 10000/10000 bytes\rDone\x1b[K");
+        assert!(buf.has_output());
+        let lines = buf.visible_lines();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].spans[0].text, "Done");
+
+        buf.feed(b"\x1b[2K\x1b[1GOK");
+        let lines2 = buf.visible_lines();
+        assert_eq!(lines2.len(), 1);
+        assert_eq!(lines2[0].spans[0].text, "OK");
+
+        buf.feed(b"\x1b[2JFresh");
+        let lines3 = buf.visible_lines();
+        assert_eq!(lines3.len(), 1);
+        assert_eq!(lines3[0].spans[0].text, "Fresh");
     }
 }

@@ -681,7 +681,7 @@ fn terminal_view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         lines_col = lines_col.push(text(err).size(11.5).font(MONO).color(p.minus));
     }
 
-    if let Some(buf) = app.pty_buffers.get(&pty_key) {
+    if let Some(buf) = app.pty_buffers.get(&pty_key).filter(|b| b.has_output()) {
         let lines = buf.visible_lines();
         for line in lines.iter().rev().take(300).rev() {
             let mut spans: Vec<iced::widget::text::Span<'_, Message, iced::Font>> = Vec::new();
@@ -697,6 +697,13 @@ fn terminal_view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
                 lines_col = lines_col.push(iced::widget::rich_text(spans).size(11.5));
             }
         }
+    } else if app.pty_spawned.contains(&pty_key) {
+        lines_col = lines_col.push(
+            text("Sessão PowerShell pronta. Digite um comando abaixo.")
+                .size(11.5)
+                .font(MONO)
+                .color(p.muted),
+        );
     } else {
         lines_col = lines_col.push(
             text("Iniciando sessão interativa PowerShell (ConPTY)...")
@@ -705,6 +712,19 @@ fn terminal_view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
                 .color(p.muted),
         );
     }
+
+    let hist_controls = row![
+        button(icon(Icon::ArrowUp, 11.5, p.muted))
+            .padding([4, 5])
+            .style(icon_btn(p))
+            .on_press(Message::TerminalHistoryPrev),
+        button(icon(Icon::ArrowDown, 11.5, p.muted))
+            .padding([4, 5])
+            .style(icon_btn(p))
+            .on_press(Message::TerminalHistoryNext),
+    ]
+    .spacing(2)
+    .align_y(Alignment::Center);
 
     let prompt_bar = container(
         row![
@@ -716,6 +736,7 @@ fn terminal_view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
                 .size(12.0)
                 .font(MONO)
                 .style(bare_input(p)),
+            hist_controls,
             button(text("Enviar").size(11.5))
                 .padding([5, 10])
                 .style(primary_btn(p))
@@ -792,7 +813,41 @@ fn browser_view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         .padding([6, 10])
         .style(boxed(p.surface, p.border, 10.0));
 
-    let mut content_col = column![url_bar].spacing(10);
+    let mut vp_row = row![
+        text("Viewport:").size(10.5).color(p.muted),
+        button(text("Desktop").size(10.5))
+            .padding([3, 8])
+            .style(tab_btn(
+                p,
+                app.browser_viewport == crate::browser::BrowserViewport::Desktop,
+            ))
+            .on_press(Message::SetBrowserViewport(
+                crate::browser::BrowserViewport::Desktop,
+            )),
+        button(text("Mobile").size(10.5))
+            .padding([3, 8])
+            .style(tab_btn(
+                p,
+                app.browser_viewport == crate::browser::BrowserViewport::Mobile,
+            ))
+            .on_press(Message::SetBrowserViewport(
+                crate::browser::BrowserViewport::Mobile,
+            )),
+    ]
+    .spacing(5)
+    .align_y(Alignment::Center);
+    if let Some(suggested) = app.suggest_browser_url() {
+        if suggested != app.browser_url {
+            vp_row = vp_row.push(horizontal_space()).push(
+                button(text("Usar projeto").size(10.5).color(p.badge_text))
+                    .padding([3, 8])
+                    .style(secondary_btn(p))
+                    .on_press(Message::SelectBrowserHistory(suggested)),
+            );
+        }
+    }
+
+    let mut content_col = column![url_bar, vp_row].spacing(8);
 
     if !app.browser_history.is_empty() {
         let mut hist_row = row![text("Recentes:").size(10.5).color(p.muted)]
@@ -828,7 +883,11 @@ fn browser_view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         let cap_url = app.browser_preview_url.as_deref().unwrap_or(&app.browser_url);
         let preview_card = container(
             column![
-                text(format!("Preview 1280×800 — {}", cap_url))
+                text(format!(
+                    "Preview {} — {}",
+                    app.browser_preview_viewport.label(),
+                    cap_url
+                ))
                     .size(10.5)
                     .font(MONO)
                     .color(p.muted),

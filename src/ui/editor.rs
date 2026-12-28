@@ -310,6 +310,19 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         .padding([3, 7])
         .style(secondary_btn(p))
         .on_press(Message::LspOpenRename),
+        button(
+            row![
+                icon(Icon::Search, 10.5, p.text),
+                text("Buscar Ctrl+F")
+                    .size(10.5)
+                    .wrapping(text::Wrapping::None),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
+        )
+        .padding([3, 7])
+        .style(tab_btn(p, app.editor_find_open))
+        .on_press(Message::ToggleEditorFind),
     ]
     .spacing(5)
     .align_y(Alignment::Center);
@@ -451,6 +464,54 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
     ]
     .width(Length::Fill)
     .height(Length::Fill);
+
+    if app.editor_find_open {
+        let matches = app.editor_find_matches();
+        let count_lbl = if app.editor_find_query.trim().is_empty() {
+            "0/0".to_string()
+        } else if matches.is_empty() {
+            "0/0".to_string()
+        } else {
+            format!("{}/{}", (app.editor_find_index % matches.len()) + 1, matches.len())
+        };
+        let find_bar = container(
+            row![
+                icon(Icon::Search, 12.0, p.muted),
+                iced::widget::text_input("Buscar no arquivo (Ctrl+F)...", &app.editor_find_query)
+                    .on_input(Message::EditorFindQueryChanged)
+                    .on_submit(Message::EditorFindNext)
+                    .padding([4, 8])
+                    .size(12.0)
+                    .font(MONO)
+                    .width(Length::Fill),
+                text(count_lbl)
+                    .size(10.5)
+                    .font(MONO)
+                    .color(p.muted)
+                    .wrapping(text::Wrapping::None),
+                button(icon(Icon::ArrowUp, 11.5, p.text))
+                    .padding([4, 5])
+                    .style(secondary_btn(p))
+                    .on_press(Message::EditorFindPrev),
+                button(icon(Icon::ArrowDown, 11.5, p.text))
+                    .padding([4, 5])
+                    .style(secondary_btn(p))
+                    .on_press(Message::EditorFindNext),
+                button(icon(Icon::Close, 11.5, p.muted))
+                    .padding([4, 5])
+                    .style(icon_btn(p))
+                    .on_press(Message::CloseEditorFind),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .padding([6, 10])
+        .width(Length::Fill)
+        .style(fill(p.sidebar));
+        body_col = body_col
+            .push(find_bar)
+            .push(rule::Rule::horizontal(1).style(hairline(p)));
+    }
 
     if app.lsp_rename_open {
         let rename_bar = container(
