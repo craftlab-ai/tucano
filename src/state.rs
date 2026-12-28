@@ -40,8 +40,8 @@ use crate::pty::{PtyCommand, PtyEvent, TerminalBuffer};
 use crate::scheduler::{is_due, minute_key, validate_task, ScheduledTask};
 use crate::search::{build_visible_tree, search_files, search_text, FileMatch, TextMatch, TreeRow};
 use crate::storage::{
-    default_state_path, load_state_from, save_state_to, PersistedConversation, PersistedMessage,
-    PersistedProject, PersistedState,
+    clamp_panel_width, default_state_path, load_state_from, save_state_to, PersistedConversation,
+    PersistedMessage, PersistedProject, PersistedState, DEFAULT_PANEL_WIDTH,
 };
 use crate::theme::ThemeMode;
 use crate::worktree::{create_worktree, merge_worktree, remove_worktree, WorktreeInfo};
@@ -71,6 +71,10 @@ pub enum Message {
     ToggleTheme,
     ToggleSidebar,
     TogglePanel,
+    PanelSplitterHover(bool),
+    PanelResizeStart,
+    PanelResizeMove(f32),
+    PanelResizeEnd,
     ToggleOverview,
     ToggleSearch,
     SetPage(Page),
@@ -282,6 +286,12 @@ pub struct TucanoApp {
     pub logo_handle: Handle,
     pub sidebar_open: bool,
     pub panel_open: bool,
+    pub panel_width: f32,
+    pub panel_dragging: bool,
+    pub panel_splitter_hovered: bool,
+    panel_cursor_x: Option<f32>,
+    panel_drag_start_x: Option<f32>,
+    panel_drag_start_width: f32,
     pub overview_open: bool,
     pub search_open: bool,
     pub page: Page,
@@ -448,6 +458,7 @@ impl TucanoApp {
         let mut preferred_family_name: Option<String> = None;
         let mut preferred_effort: Option<String> = None;
         let mut lsp_enabled = true;
+        let mut panel_width = DEFAULT_PANEL_WIDTH;
         let mut mcp_servers: Vec<McpServerConfig> = Vec::new();
         let mut scheduled_tasks: Vec<ScheduledTask> = Vec::new();
         let mut projects: Vec<Project> = Vec::new();
@@ -458,6 +469,7 @@ impl TucanoApp {
 
         if let Some(saved) = load_or_backup_state(&state_path) {
             lsp_enabled = saved.lsp_enabled;
+            panel_width = clamp_panel_width(saved.panel_width);
             mcp_servers = saved.mcp_servers;
             scheduled_tasks = saved.scheduled_tasks;
             let loaded_projects: Vec<Project> = saved
@@ -644,6 +656,12 @@ impl TucanoApp {
             logo_handle: Handle::from_bytes(LOGO_BYTES),
             sidebar_open: true,
             panel_open: true,
+            panel_width,
+            panel_dragging: false,
+            panel_splitter_hovered: false,
+            panel_cursor_x: None,
+            panel_drag_start_x: None,
+            panel_drag_start_width: panel_width,
             overview_open: false,
             search_open: false,
             page: Page::Conversation,
@@ -787,14 +805,28 @@ impl TucanoApp {
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        Subscription::batch([
+        let mut subs = vec![
             crate::acp::subscription().map(Message::Acp),
             crate::pty::subscription().map(Message::Pty),
             crate::lsp::subscription().map(Message::Lsp),
             crate::control::subscription().map(Message::Control),
             iced::time::every(std::time::Duration::from_secs(30)).map(|_| Message::SchedulerTick),
             keyboard::on_key_press(handle_shortcut),
-        ])
+        ];
+        if self.panel_dragging || self.panel_splitter_hovered {
+            subs.push(iced::event::listen_with(handle_panel_drag_event));
+        }
+        Subscription::batch(subs)
+    }
+
+    pub fn shows_artifact_pane(&self) -> bool {
+        self.panel_open && matches!(self.page, Page::Conversation)
+    }
+
+    fn cancel_panel_drag(&mut self) {
+        self.panel_dragging = false;
+        self.panel_splitter_hovered = false;
+        self.panel_drag_start_x = None;
     }
 
     pub fn active_project(&self) -> Option<&Project> {
@@ -1038,6 +1070,7 @@ impl TucanoApp {
             selected_family_name,
             selected_effort,
             lsp_enabled: self.lsp_enabled,
+            panel_width: clamp_panel_width(self.panel_width),
             mcp_servers: self.mcp_servers.clone(),
             scheduled_tasks: self.scheduled_tasks.clone(),
             projects: self
@@ -1115,6 +1148,7 @@ impl TucanoApp {
             let id = existing.id;
             self.active_editor_tab = Some(id);
             self.editor_notice = None;
+            self.page = Page::Conversation;
             self.panel_open = true;
             self.panel_tab = PanelTab::Editor;
             return;
@@ -1175,6 +1209,7 @@ impl TucanoApp {
                 });
                 self.active_editor_tab = Some(tab_id);
                 self.editor_notice = None;
+                self.page = Page::Conversation;
                 self.panel_open = true;
                 self.panel_tab = PanelTab::Editor;
 
@@ -1629,6 +1664,44 @@ impl TucanoApp {
             }
             Message::TogglePanel => {
                 self.panel_open = !self.panel_open;
+                if !self.panel_open {
+                    self.cancel_panel_drag();
+                }
+            }
+            Message::PanelSplitterHover(hovered) => {
+                self.panel_splitter_hovered = hovered;
+                if !hovered && !self.panel_dragging {
+                    self.panel_cursor_x = None;
+                }
+            }
+            Message::PanelResizeStart => {
+                if self.shows_artifact_pane() {
+                    self.panel_dragging = true;
+                    self.panel_drag_start_x = self.panel_cursor_x;
+                    self.panel_drag_start_width = self.panel_width;
+                }
+            }
+            Message::PanelResizeMove(x) => {
+                self.panel_cursor_x = Some(x);
+                if self.panel_dragging {
+                    if let Some(start_x) = self.panel_drag_start_x {
+                        let delta = start_x - x;
+                        self.panel_width =
+                            clamp_panel_width((self.panel_drag_start_width + delta).round());
+                    } else {
+                        self.panel_drag_start_x = Some(x);
+                        self.panel_drag_start_width = self.panel_width;
+                    }
+                }
+            }
+            Message::PanelResizeEnd => {
+                if self.panel_dragging {
+                    self.panel_dragging = false;
+                    self.panel_drag_start_x = None;
+                    if (self.panel_width - self.panel_drag_start_width).abs() >= 0.5 {
+                        self.persist_state();
+                    }
+                }
             }
             Message::ToggleOverview => {
                 let next = !self.overview_open;
@@ -1647,6 +1720,9 @@ impl TucanoApp {
             }
             Message::SetPage(page) => {
                 self.close_all_overlays();
+                if !matches!(page, Page::Conversation) {
+                    self.cancel_panel_drag();
+                }
                 self.page = page;
                 if matches!(page, Page::Automations | Page::Customizations | Page::Settings) {
                     return self.trigger_page_scan();
@@ -2231,7 +2307,11 @@ impl TucanoApp {
                 }
             }
             Message::PopupEscape => {
-                if self.confirm_close_tab.is_some() {
+                if self.panel_dragging {
+                    self.panel_dragging = false;
+                    self.panel_drag_start_x = None;
+                    self.panel_width = clamp_panel_width(self.panel_drag_start_width);
+                } else if self.confirm_close_tab.is_some() {
                     self.confirm_close_tab = None;
                 } else if self.quick_open {
                     self.quick_open = false;
@@ -4780,6 +4860,21 @@ impl TucanoApp {
     }
 }
 
+fn handle_panel_drag_event(
+    event: iced::Event,
+    _status: iced::event::Status,
+    _window: iced::window::Id,
+) -> Option<Message> {
+    match event {
+        iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+            Some(Message::PanelResizeMove(position.x))
+        }
+        iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left))
+        | iced::Event::Window(iced::window::Event::Unfocused) => Some(Message::PanelResizeEnd),
+        _ => None,
+    }
+}
+
 fn handle_shortcut(key: Key, modifiers: Modifiers) -> Option<Message> {
     match key {
         Key::Named(Named::Escape) => return Some(Message::PopupEscape),
@@ -5626,6 +5721,7 @@ mod tests {
             selected_family_name: Some("Gemini Neon".into()),
             selected_effort: Some("High".into()),
             lsp_enabled: true,
+            panel_width: DEFAULT_PANEL_WIDTH,
             mcp_servers: Vec::new(),
             scheduled_tasks: Vec::new(),
             projects: vec![PersistedProject {
@@ -6098,6 +6194,77 @@ mod tests {
         let _ = app.update(Message::UseCustomizationInChat(".agents/skills/minha-skill/SKILL.md".into()));
         assert_eq!(app.page, Page::Conversation);
         assert!(app.composer_input.contains("minha-skill/SKILL.md"));
+    }
+
+    #[test]
+    fn artifact_pane_hidden_on_system_pages_and_restored_on_conversation() {
+        let td = TestDir::new("panel_system_pages");
+        let mut app = test_app(&td.path);
+
+        assert_eq!(app.page, Page::Conversation);
+        assert!(app.panel_open);
+        assert!(app.shows_artifact_pane());
+
+        for sys_page in [Page::Settings, Page::Automations, Page::Customizations] {
+            let _ = app.update(Message::SetPage(sys_page));
+            assert_eq!(app.page, sys_page);
+            assert!(app.panel_open, "panel_open preference should be preserved");
+            assert!(
+                !app.shows_artifact_pane(),
+                "artifact pane must stay hidden on {:?}",
+                sys_page
+            );
+        }
+
+        let _ = app.update(Message::SetPage(Page::Conversation));
+        assert!(app.shows_artifact_pane());
+
+        let _ = app.update(Message::TogglePanel);
+        assert!(!app.shows_artifact_pane());
+
+        // Opening a file from a system page switches back to Conversation and shows the editor pane
+        let file = td.path.join("sample.rs");
+        std::fs::write(&file, "fn ok() {}\n").unwrap();
+        let _ = app.update(Message::SetPage(Page::Customizations));
+        assert!(!app.shows_artifact_pane());
+        let _ = app.update(Message::OpenFile(file));
+        assert_eq!(app.page, Page::Conversation);
+        assert!(app.shows_artifact_pane());
+        assert_eq!(app.panel_tab, PanelTab::Editor);
+    }
+
+    #[test]
+    fn panel_splitter_drag_resizes_clamps_and_persists() {
+        let td = TestDir::new("panel_splitter_drag");
+        let state_path = td.path.join("state.json");
+        let (mut app, _) = TucanoApp::from_state_path(state_path.clone());
+        assert_eq!(app.panel_width, DEFAULT_PANEL_WIDTH);
+
+        // Hover and drag left by 120px -> grows from 520 to 640
+        let _ = app.update(Message::PanelSplitterHover(true));
+        let _ = app.update(Message::PanelResizeMove(900.0));
+        let _ = app.update(Message::PanelResizeStart);
+        assert!(app.panel_dragging);
+
+        let _ = app.update(Message::PanelResizeMove(780.0));
+        assert_eq!(app.panel_width, 640.0);
+
+        // Drag far left -> clamps to MAX_PANEL_WIDTH (920.0)
+        let _ = app.update(Message::PanelResizeMove(100.0));
+        assert_eq!(app.panel_width, crate::storage::MAX_PANEL_WIDTH);
+
+        // Drag far right -> clamps to MIN_PANEL_WIDTH (360.0)
+        let _ = app.update(Message::PanelResizeMove(1500.0));
+        assert_eq!(app.panel_width, crate::storage::MIN_PANEL_WIDTH);
+
+        // Settle at 680.0 and release -> persists to state.json
+        let _ = app.update(Message::PanelResizeMove(740.0));
+        assert_eq!(app.panel_width, 680.0);
+        let _ = app.update(Message::PanelResizeEnd);
+        assert!(!app.panel_dragging);
+
+        let (reloaded, _) = TucanoApp::from_state_path(state_path);
+        assert_eq!(reloaded.panel_width, 680.0);
     }
 }
 

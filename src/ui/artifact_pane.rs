@@ -16,22 +16,35 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
     let mut tabs = row![].spacing(2).align_y(Alignment::Center);
     for tab in PanelTab::ALL {
         tabs = tabs.push(
-            button(text(tab.label()).size(11.5).font(MEDIUM))
-                .padding([5, 7])
-                .style(tab_btn(p, app.panel_tab == tab))
-                .on_press(Message::SelectTab(tab)),
+            button(
+                text(tab.label())
+                    .size(11.5)
+                    .font(MEDIUM)
+                    .wrapping(text::Wrapping::None),
+            )
+            .padding([5, 7])
+            .style(tab_btn(p, app.panel_tab == tab))
+            .on_press(Message::SelectTab(tab)),
         );
     }
 
+    let tabs_strip = scrollable(tabs)
+        .direction(scrollable::Direction::Horizontal(
+            scrollable::Scrollbar::new().width(0).scroller_width(2),
+        ))
+        .width(Length::Fill)
+        .style(thin_scroll(p));
+
     let header = container(
         row![
-            tabs,
-            horizontal_space(),
+            tabs_strip,
             button(icon(Icon::Close, 13.0, p.muted))
                 .padding([5, 6])
                 .style(icon_btn(p))
                 .on_press(Message::TogglePanel),
         ]
+        .spacing(4)
+        .width(Length::Fill)
         .align_y(Alignment::Center),
     )
     .height(40)
@@ -52,7 +65,7 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
             .width(Length::Fill)
             .height(Length::Fill),
     )
-    .width(480)
+    .width(Length::Fixed(app.panel_width))
     .height(Length::Fill)
     .style(fill(p.panel))
     .into()

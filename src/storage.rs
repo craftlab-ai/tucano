@@ -37,7 +37,18 @@ pub struct PersistedProject {
     pub expanded: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+pub const DEFAULT_PANEL_WIDTH: f32 = 520.0;
+pub const MIN_PANEL_WIDTH: f32 = 360.0;
+pub const MAX_PANEL_WIDTH: f32 = 920.0;
+
+pub fn clamp_panel_width(width: f32) -> f32 {
+    if !width.is_finite() {
+        return DEFAULT_PANEL_WIDTH;
+    }
+    width.clamp(MIN_PANEL_WIDTH, MAX_PANEL_WIDTH)
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct PersistedState {
     pub version: u32,
     pub theme_mode: String,
@@ -45,6 +56,7 @@ pub struct PersistedState {
     pub selected_family_name: Option<String>,
     pub selected_effort: Option<String>,
     pub lsp_enabled: bool,
+    pub panel_width: f32,
     pub mcp_servers: Vec<McpServerConfig>,
     pub scheduled_tasks: Vec<ScheduledTask>,
     pub projects: Vec<PersistedProject>,
@@ -179,6 +191,7 @@ fn state_to_json(state: &PersistedState) -> Value {
         "selected_family_name": state.selected_family_name,
         "selected_effort": state.selected_effort,
         "lsp_enabled": state.lsp_enabled,
+        "panel_width": clamp_panel_width(state.panel_width),
         "mcp_servers": mcp_servers,
         "scheduled_tasks": scheduled_tasks,
         "projects": projects,
@@ -205,6 +218,11 @@ fn state_from_json(value: &Value) -> Result<PersistedState, String> {
         .get("lsp_enabled")
         .and_then(Value::as_bool)
         .unwrap_or(true);
+    let panel_width = obj
+        .get("panel_width")
+        .and_then(Value::as_f64)
+        .map(|v| clamp_panel_width(v as f32))
+        .unwrap_or(DEFAULT_PANEL_WIDTH);
     let mut mcp_servers = Vec::new();
     if let Some(raw_mcp) = obj.get("mcp_servers").and_then(Value::as_array) {
         for (idx, item) in raw_mcp.iter().enumerate() {
@@ -281,6 +299,7 @@ fn state_from_json(value: &Value) -> Result<PersistedState, String> {
         selected_family_name,
         selected_effort,
         lsp_enabled,
+        panel_width,
         mcp_servers,
         scheduled_tasks,
         projects,
@@ -347,6 +366,7 @@ mod tests {
             selected_family_name: Some("Gemini Neon".into()),
             selected_effort: Some("High".into()),
             lsp_enabled: false,
+            panel_width: 640.0,
             mcp_servers: vec![
                 McpServerConfig {
                     id: 1,
@@ -488,10 +508,67 @@ mod tests {
         .expect("write legacy");
         let loaded = load_state_from(&legacy_v06).expect("load legacy v0.6");
         assert!(loaded.lsp_enabled);
+        assert_eq!(loaded.panel_width, DEFAULT_PANEL_WIDTH);
         assert!(loaded.mcp_servers.is_empty());
         assert!(loaded.scheduled_tasks.is_empty());
         assert_eq!(loaded.conversations[0].worktree_path, None);
         assert_eq!(loaded.conversations[0].worktree_branch, None);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn panel_width_clamp_and_storage_bounds() {
+        assert_eq!(clamp_panel_width(100.0), MIN_PANEL_WIDTH);
+        assert_eq!(clamp_panel_width(360.0), 360.0);
+        assert_eq!(clamp_panel_width(520.0), 520.0);
+        assert_eq!(clamp_panel_width(920.0), 920.0);
+        assert_eq!(clamp_panel_width(1400.0), MAX_PANEL_WIDTH);
+        assert_eq!(clamp_panel_width(f32::NAN), DEFAULT_PANEL_WIDTH);
+        assert_eq!(clamp_panel_width(f32::INFINITY), DEFAULT_PANEL_WIDTH);
+
+        let dir = unique_temp_dir("panel_width_bounds");
+        fs::create_dir_all(&dir).expect("create temp dir");
+
+        let too_small = dir.join("small.json");
+        fs::write(
+            &too_small,
+            r#"{
+                "version": 2,
+                "theme_mode": "dark",
+                "mode": "auto",
+                "panel_width": 120,
+                "projects": [{"id": 1, "name": "P", "path": "C:\\P", "expanded": true}],
+                "active_project_id": 1,
+                "conversations": [],
+                "active_conversation_id": 1
+            }"#,
+        )
+        .expect("write small");
+        assert_eq!(
+            load_state_from(&too_small).expect("load small").panel_width,
+            MIN_PANEL_WIDTH
+        );
+
+        let too_large = dir.join("large.json");
+        fs::write(
+            &too_large,
+            r#"{
+                "version": 2,
+                "theme_mode": "dark",
+                "mode": "auto",
+                "panel_width": 2500.5,
+                "projects": [{"id": 1, "name": "P", "path": "C:\\P", "expanded": true}],
+                "active_project_id": 1,
+                "conversations": [],
+                "active_conversation_id": 1
+            }"#,
+        )
+        .expect("write large");
+        assert_eq!(
+            load_state_from(&too_large).expect("load large").panel_width,
+            MAX_PANEL_WIDTH
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

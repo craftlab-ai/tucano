@@ -58,9 +58,9 @@ pub fn view(app: &TucanoApp) -> Element<'_, Message> {
             .style(fill(p.bg)),
     );
 
-    if app.panel_open {
+    if app.shows_artifact_pane() {
         cols = cols
-            .push(rule::Rule::vertical(1).style(hairline(p)))
+            .push(panel_splitter(app, p))
             .push(artifact_pane::view(app, p));
     }
 
@@ -81,6 +81,48 @@ pub fn view(app: &TucanoApp) -> Element<'_, Message> {
     } else {
         base
     }
+}
+
+fn panel_splitter<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
+    let active = app.panel_dragging;
+    let hovered = app.panel_splitter_hovered;
+    let line_color = if active {
+        p.accent
+    } else if hovered {
+        p.accent_hover
+    } else {
+        p.hairline
+    };
+    let line_width = if active || hovered { 2.0 } else { 1.0 };
+    let bg_color = if active {
+        Color {
+            a: 0.14,
+            ..p.accent
+        }
+    } else if hovered {
+        p.hover
+    } else {
+        p.bg
+    };
+
+    let line = container(text(""))
+        .width(Length::Fixed(line_width))
+        .height(Length::Fill)
+        .style(fill(line_color));
+
+    let handle = container(line)
+        .width(Length::Fixed(6.0))
+        .height(Length::Fill)
+        .center_x(Length::Fixed(6.0))
+        .style(fill(bg_color));
+
+    mouse_area(handle)
+        .on_enter(Message::PanelSplitterHover(true))
+        .on_exit(Message::PanelSplitterHover(false))
+        .on_press(Message::PanelResizeStart)
+        .on_release(Message::PanelResizeEnd)
+        .interaction(iced::mouse::Interaction::ResizingHorizontally)
+        .into()
 }
 
 fn quick_open_overlay<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
