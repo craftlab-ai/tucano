@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 
 use crate::mcp::{server_from_storage_json, server_to_storage_json, McpServerConfig};
+use crate::scheduler::{task_from_storage_json, task_to_storage_json, ScheduledTask};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PersistedMessage {
@@ -45,6 +46,7 @@ pub struct PersistedState {
     pub selected_effort: Option<String>,
     pub lsp_enabled: bool,
     pub mcp_servers: Vec<McpServerConfig>,
+    pub scheduled_tasks: Vec<ScheduledTask>,
     pub projects: Vec<PersistedProject>,
     pub active_project_id: usize,
     pub conversations: Vec<PersistedConversation>,
@@ -164,6 +166,11 @@ fn state_to_json(state: &PersistedState) -> Value {
         .iter()
         .map(server_to_storage_json)
         .collect();
+    let scheduled_tasks: Vec<Value> = state
+        .scheduled_tasks
+        .iter()
+        .map(task_to_storage_json)
+        .collect();
 
     json!({
         "version": state.version,
@@ -173,6 +180,7 @@ fn state_to_json(state: &PersistedState) -> Value {
         "selected_effort": state.selected_effort,
         "lsp_enabled": state.lsp_enabled,
         "mcp_servers": mcp_servers,
+        "scheduled_tasks": scheduled_tasks,
         "projects": projects,
         "active_project_id": state.active_project_id,
         "conversations": conversations,
@@ -201,6 +209,12 @@ fn state_from_json(value: &Value) -> Result<PersistedState, String> {
     if let Some(raw_mcp) = obj.get("mcp_servers").and_then(Value::as_array) {
         for (idx, item) in raw_mcp.iter().enumerate() {
             mcp_servers.push(server_from_storage_json(item, idx)?);
+        }
+    }
+    let mut scheduled_tasks = Vec::new();
+    if let Some(raw_tasks) = obj.get("scheduled_tasks").and_then(Value::as_array) {
+        for (idx, item) in raw_tasks.iter().enumerate() {
+            scheduled_tasks.push(task_from_storage_json(item, idx)?);
         }
     }
     let active_project_id = req_usize(obj, "active_project_id")?;
@@ -268,6 +282,7 @@ fn state_from_json(value: &Value) -> Result<PersistedState, String> {
         selected_effort,
         lsp_enabled,
         mcp_servers,
+        scheduled_tasks,
         projects,
         active_project_id,
         conversations,
@@ -359,6 +374,19 @@ mod tests {
                     },
                 },
             ],
+            scheduled_tasks: vec![ScheduledTask {
+                id: 1,
+                name: "Resumo diário".into(),
+                project_id: 1,
+                prompt: "Resuma o git status".into(),
+                cron_expr: "0 9 * * 1-5".into(),
+                mode: "auto".into(),
+                enabled: true,
+                last_run: None,
+                last_status: None,
+                last_conversation_id: None,
+                last_triggered_minute: None,
+            }],
             projects: vec![
                 PersistedProject {
                     id: 1,
@@ -461,6 +489,7 @@ mod tests {
         let loaded = load_state_from(&legacy_v06).expect("load legacy v0.6");
         assert!(loaded.lsp_enabled);
         assert!(loaded.mcp_servers.is_empty());
+        assert!(loaded.scheduled_tasks.is_empty());
         assert_eq!(loaded.conversations[0].worktree_path, None);
         assert_eq!(loaded.conversations[0].worktree_branch, None);
 

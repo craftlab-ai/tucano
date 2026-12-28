@@ -261,8 +261,24 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         .padding([3, 8])
         .style(secondary_btn(p))
         .on_press(Message::SendSelectionToChat),
+        button(text("Definição (F12)").size(10.5))
+            .padding([3, 7])
+            .style(secondary_btn(p))
+            .on_press(Message::LspRequestDefinition),
+        button(text("Hover").size(10.5))
+            .padding([3, 7])
+            .style(secondary_btn(p))
+            .on_press(Message::LspRequestHover),
+        button(text("Completar").size(10.5))
+            .padding([3, 7])
+            .style(secondary_btn(p))
+            .on_press(Message::LspRequestCompletion),
+        button(text("Renomear (F2)").size(10.5))
+            .padding([3, 7])
+            .style(secondary_btn(p))
+            .on_press(Message::LspOpenRename),
     ]
-    .spacing(6)
+    .spacing(5)
     .align_y(Alignment::Center);
 
     if is_html {
@@ -332,6 +348,107 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
     ]
     .width(Length::Fill)
     .height(Length::Fill);
+
+    if app.lsp_rename_open {
+        let rename_bar = container(
+            row![
+                text("Renomear símbolo:").size(11.5).font(MEDIUM).color(p.text),
+                iced::widget::text_input("Novo nome...", &app.lsp_rename_input)
+                    .on_input(Message::LspRenameInputChanged)
+                    .on_submit(Message::LspSubmitRename)
+                    .padding([4, 8])
+                    .size(12)
+                    .font(MONO)
+                    .width(Length::Fixed(220.0)),
+                button(text("Aplicar").size(11))
+                    .padding([4, 10])
+                    .style(primary_btn(p))
+                    .on_press(Message::LspSubmitRename),
+                button(text("Cancelar").size(11))
+                    .padding([4, 8])
+                    .style(secondary_btn(p))
+                    .on_press(Message::LspDismissPopups),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .padding([6, 10])
+        .width(Length::Fill)
+        .style(fill(p.surface));
+        body_col = body_col
+            .push(rename_bar)
+            .push(rule::Rule::horizontal(1).style(hairline(p)));
+    }
+
+    if let Some(hover) = &app.lsp_hover_text {
+        let preview: String = hover.chars().take(600).collect();
+        let hover_bar = container(
+            row![
+                column![
+                    text("Hover LSP").size(10.5).font(MEDIUM).color(p.badge_text),
+                    text(preview).size(11.5).font(MONO).color(p.text),
+                ]
+                .spacing(3)
+                .width(Length::Fill),
+                button(icon(Icon::Close, 11.0, p.muted))
+                    .padding([2, 4])
+                    .style(icon_btn(p))
+                    .on_press(Message::LspDismissPopups),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Start),
+        )
+        .padding([6, 10])
+        .width(Length::Fill)
+        .style(fill(p.surface));
+        body_col = body_col
+            .push(hover_bar)
+            .push(rule::Rule::horizontal(1).style(hairline(p)));
+    }
+
+    if !app.lsp_completions.is_empty() {
+        let mut comp_col = column![
+            row![
+                text(format!("Sugestões LSP ({})", app.lsp_completions.len()))
+                    .size(10.5)
+                    .font(MEDIUM)
+                    .color(p.badge_text),
+                horizontal_space(),
+                button(icon(Icon::Close, 10.5, p.muted))
+                    .padding([2, 4])
+                    .style(icon_btn(p))
+                    .on_press(Message::LspDismissPopups),
+            ]
+            .align_y(Alignment::Center),
+        ]
+        .spacing(2);
+
+        for (idx, item) in app.lsp_completions.iter().take(8).enumerate() {
+            let mut r = row![
+                text(&item.label).size(11.5).font(MONO).color(p.text),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            if let Some(det) = &item.detail {
+                r = r.push(text(det).size(10.5).color(p.muted));
+            }
+            comp_col = comp_col.push(
+                button(r)
+                    .width(Length::Fill)
+                    .padding([3, 6])
+                    .style(tab_btn(p, idx == app.lsp_completion_selected))
+                    .on_press(Message::LspAcceptCompletion(idx)),
+            );
+        }
+
+        let comp_box = container(comp_col)
+            .padding([6, 10])
+            .width(Length::Fill)
+            .style(fill(p.surface));
+        body_col = body_col
+            .push(comp_box)
+            .push(rule::Rule::horizontal(1).style(hairline(p)));
+    }
 
     if let Some(confirm_tab) = app
         .confirm_close_tab

@@ -61,6 +61,35 @@ pub struct LspDiagnostic {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspLocation {
+    pub path: PathBuf,
+    pub line: u32,
+    pub character: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspCompletionItem {
+    pub label: String,
+    pub insert_text: String,
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspTextEdit {
+    pub start_line: u32,
+    pub start_char: u32,
+    pub end_line: u32,
+    pub end_char: u32,
+    pub new_text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspFileTextEdit {
+    pub path: PathBuf,
+    pub edits: Vec<LspTextEdit>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LspStatus {
     Starting,
     Ready,
@@ -96,6 +125,35 @@ pub enum LspCommand {
         kind: LspKind,
         path: PathBuf,
     },
+    Definition {
+        root: PathBuf,
+        kind: LspKind,
+        path: PathBuf,
+        line: u32,
+        character: u32,
+    },
+    Hover {
+        root: PathBuf,
+        kind: LspKind,
+        path: PathBuf,
+        line: u32,
+        character: u32,
+    },
+    Completion {
+        root: PathBuf,
+        kind: LspKind,
+        path: PathBuf,
+        line: u32,
+        character: u32,
+    },
+    Rename {
+        root: PathBuf,
+        kind: LspKind,
+        path: PathBuf,
+        line: u32,
+        character: u32,
+        new_name: String,
+    },
     ShutdownAll,
 }
 
@@ -111,6 +169,19 @@ pub enum LspEvent {
         path: PathBuf,
         items: Vec<LspDiagnostic>,
     },
+    DefinitionResult {
+        locations: Vec<LspLocation>,
+    },
+    HoverResult {
+        markdown: String,
+    },
+    CompletionResult {
+        items: Vec<LspCompletionItem>,
+    },
+    RenameResult {
+        edits: Vec<LspFileTextEdit>,
+    },
+    RequestError(String),
 }
 
 pub fn kind_for_path(path: &Path) -> Option<LspKind> {
@@ -390,7 +461,11 @@ fn route_lsp_command<F>(
         }
         LspCommand::DidOpen { root, kind, .. }
         | LspCommand::DidChange { root, kind, .. }
-        | LspCommand::DidSave { root, kind, .. } => {
+        | LspCommand::DidSave { root, kind, .. }
+        | LspCommand::Definition { root, kind, .. }
+        | LspCommand::Hover { root, kind, .. }
+        | LspCommand::Completion { root, kind, .. }
+        | LspCommand::Rename { root, kind, .. } => {
             let key = (*kind, root.clone());
             let (kind, root) = (*kind, root.clone());
             if let Some(tx) = workers.get(&key) {
@@ -502,6 +577,14 @@ async fn run_lsp_worker(
     let _ = child.kill().await;
 }
 
+#[derive(Debug, Clone, Copy)]
+enum PendingLspReq {
+    Definition,
+    Hover,
+    Completion,
+    Rename,
+}
+
 async fn run_lsp_loop<W: AsyncWrite + Unpin, R: AsyncBufRead + Unpin>(
     kind: LspKind,
     root: PathBuf,
@@ -512,6 +595,8 @@ async fn run_lsp_loop<W: AsyncWrite + Unpin, R: AsyncBufRead + Unpin>(
 ) {
     let mut initialized = false;
     let mut pre_init: VecDeque<LspCommand> = VecDeque::new();
+    let mut next_id: u64 = 2;
+    let mut pending: HashMap<u64, PendingLspReq> = HashMap::new();
 
     loop {
         tokio::select! {
@@ -523,7 +608,7 @@ async fn run_lsp_loop<W: AsyncWrite + Unpin, R: AsyncBufRead + Unpin>(
                     pre_init.push_back(c);
                     continue;
                 }
-                if send_lsp_notification(stdin, c).await.is_err() {
+                if send_lsp_command(stdin, c, &mut next_id, &mut pending).await.is_err() {
                     break;
                 }
             }
@@ -561,8 +646,39 @@ async fn run_lsp_loop<W: AsyncWrite + Unpin, R: AsyncBufRead + Unpin>(
                                     status: LspStatus::Ready,
                                 });
                                 while let Some(queued) = pre_init.pop_front() {
-                                    if send_lsp_notification(stdin, queued).await.is_err() {
+                                    if send_lsp_command(stdin, queued, &mut next_id, &mut pending).await.is_err() {
                                         break;
+                                    }
+                                }
+                            } else if let Some(req_id) = id.as_u64() {
+                                if let Some(req_kind) = pending.remove(&req_id) {
+                                    if let Some(err) = msg.get("error") {
+                                        let err_msg = err
+                                            .get("message")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or("Erro na requisição LSP")
+                                            .to_string();
+                                        let _ = out.send(LspEvent::RequestError(err_msg));
+                                    } else {
+                                        let res = msg.get("result").unwrap_or(&Value::Null);
+                                        match req_kind {
+                                            PendingLspReq::Definition => {
+                                                let locations = parse_definition_locations(res);
+                                                let _ = out.send(LspEvent::DefinitionResult { locations });
+                                            }
+                                            PendingLspReq::Hover => {
+                                                let markdown = parse_hover_text(res).unwrap_or_default();
+                                                let _ = out.send(LspEvent::HoverResult { markdown });
+                                            }
+                                            PendingLspReq::Completion => {
+                                                let items = parse_completion_items(res);
+                                                let _ = out.send(LspEvent::CompletionResult { items });
+                                            }
+                                            PendingLspReq::Rename => {
+                                                let edits = parse_workspace_edit(res);
+                                                let _ = out.send(LspEvent::RenameResult { edits });
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -591,9 +707,11 @@ async fn run_lsp_loop<W: AsyncWrite + Unpin, R: AsyncBufRead + Unpin>(
     }
 }
 
-async fn send_lsp_notification<W: AsyncWrite + Unpin>(
+async fn send_lsp_command<W: AsyncWrite + Unpin>(
     stdin: &mut W,
     cmd: LspCommand,
+    next_id: &mut u64,
+    pending: &mut HashMap<u64, PendingLspReq>,
 ) -> Result<(), String> {
     match cmd {
         LspCommand::DidOpen {
@@ -673,8 +791,323 @@ async fn send_lsp_notification<W: AsyncWrite + Unpin>(
             )
             .await
         }
+        LspCommand::Definition {
+            path,
+            line,
+            character,
+            ..
+        } => {
+            let id = *next_id;
+            *next_id += 1;
+            pending.insert(id, PendingLspReq::Definition);
+            write_lsp_message(
+                stdin,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "textDocument/definition",
+                    "params": {
+                        "textDocument": { "uri": path_to_file_uri(&path) },
+                        "position": { "line": line, "character": character }
+                    }
+                }),
+            )
+            .await
+        }
+        LspCommand::Hover {
+            path,
+            line,
+            character,
+            ..
+        } => {
+            let id = *next_id;
+            *next_id += 1;
+            pending.insert(id, PendingLspReq::Hover);
+            write_lsp_message(
+                stdin,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "textDocument/hover",
+                    "params": {
+                        "textDocument": { "uri": path_to_file_uri(&path) },
+                        "position": { "line": line, "character": character }
+                    }
+                }),
+            )
+            .await
+        }
+        LspCommand::Completion {
+            path,
+            line,
+            character,
+            ..
+        } => {
+            let id = *next_id;
+            *next_id += 1;
+            pending.insert(id, PendingLspReq::Completion);
+            write_lsp_message(
+                stdin,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "textDocument/completion",
+                    "params": {
+                        "textDocument": { "uri": path_to_file_uri(&path) },
+                        "position": { "line": line, "character": character }
+                    }
+                }),
+            )
+            .await
+        }
+        LspCommand::Rename {
+            path,
+            line,
+            character,
+            new_name,
+            ..
+        } => {
+            let id = *next_id;
+            *next_id += 1;
+            pending.insert(id, PendingLspReq::Rename);
+            write_lsp_message(
+                stdin,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "textDocument/rename",
+                    "params": {
+                        "textDocument": { "uri": path_to_file_uri(&path) },
+                        "position": { "line": line, "character": character },
+                        "newName": new_name
+                    }
+                }),
+            )
+            .await
+        }
         LspCommand::ShutdownAll => Ok(()),
     }
+}
+
+pub fn parse_definition_locations(result: &Value) -> Vec<LspLocation> {
+    fn one(val: &Value) -> Option<LspLocation> {
+        let (uri, range) = if let Some(u) = val.get("targetUri").and_then(Value::as_str) {
+            (u, val.get("targetSelectionRange").or_else(|| val.get("targetRange"))?)
+        } else {
+            (val.get("uri").and_then(Value::as_str)?, val.get("range")?)
+        };
+        let path = file_uri_to_path(uri)?;
+        let start = range.get("start")?;
+        let line = start.get("line").and_then(Value::as_u64).unwrap_or(0) as u32;
+        let character = start.get("character").and_then(Value::as_u64).unwrap_or(0) as u32;
+        Some(LspLocation { path, line, character })
+    }
+    if let Some(arr) = result.as_array() {
+        arr.iter().filter_map(one).collect()
+    } else if result.is_object() {
+        one(result).into_iter().collect()
+    } else {
+        Vec::new()
+    }
+}
+
+pub fn parse_hover_text(result: &Value) -> Option<String> {
+    let contents = result.get("contents")?;
+    if let Some(s) = contents.as_str() {
+        let t = s.trim();
+        return (!t.is_empty()).then(|| t.to_string());
+    }
+    if let Some(val) = contents.get("value").and_then(Value::as_str) {
+        let t = val.trim();
+        return (!t.is_empty()).then(|| t.to_string());
+    }
+    if let Some(arr) = contents.as_array() {
+        let parts: Vec<String> = arr
+            .iter()
+            .filter_map(|item| {
+                item.as_str()
+                    .map(str::to_string)
+                    .or_else(|| item.get("value").and_then(Value::as_str).map(str::to_string))
+            })
+            .filter(|s| !s.trim().is_empty())
+            .collect();
+        if !parts.is_empty() {
+            return Some(parts.join("\n\n"));
+        }
+    }
+    None
+}
+
+pub fn parse_completion_items(result: &Value) -> Vec<LspCompletionItem> {
+    let arr = result
+        .as_array()
+        .or_else(|| result.get("items").and_then(Value::as_array));
+    let Some(items) = arr else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .take(30)
+        .filter_map(|item| {
+            let label = item.get("label").and_then(Value::as_str)?.trim().to_string();
+            if label.is_empty() {
+                return None;
+            }
+            let raw_insert = item
+                .get("insertText")
+                .and_then(Value::as_str)
+                .or_else(|| {
+                    item.get("textEdit")
+                        .and_then(|te| te.get("newText"))
+                        .and_then(Value::as_str)
+                })
+                .unwrap_or(&label);
+            // Strip simple LSP snippet placeholders like `$0` / `${1:name}`
+            let insert_text = strip_snippet_placeholders(raw_insert);
+            let detail = item
+                .get("detail")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            Some(LspCompletionItem {
+                label,
+                insert_text,
+                detail,
+            })
+        })
+        .collect()
+}
+
+fn strip_snippet_placeholders(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'$' {
+            if i + 1 < bytes.len() && bytes[i + 1] == b'{' {
+                if let Some(close_rel) = s[i + 2..].find('}') {
+                    let inner = &s[i + 2..i + 2 + close_rel];
+                    if let Some(colon) = inner.find(':') {
+                        out.push_str(&inner[colon + 1..]);
+                    }
+                    i += 2 + close_rel + 1;
+                    continue;
+                }
+            } else if i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit() {
+                i += 2;
+                while i < bytes.len() && bytes[i].is_ascii_digit() {
+                    i += 1;
+                }
+                continue;
+            }
+        }
+        let ch = s[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+pub fn parse_workspace_edit(result: &Value) -> Vec<LspFileTextEdit> {
+    fn parse_edit(val: &Value) -> Option<LspTextEdit> {
+        let range = val.get("range")?;
+        let start = range.get("start")?;
+        let end = range.get("end")?;
+        Some(LspTextEdit {
+            start_line: start.get("line").and_then(Value::as_u64)? as u32,
+            start_char: start.get("character").and_then(Value::as_u64)? as u32,
+            end_line: end.get("line").and_then(Value::as_u64)? as u32,
+            end_char: end.get("character").and_then(Value::as_u64)? as u32,
+            new_text: val.get("newText").and_then(Value::as_str)?.to_string(),
+        })
+    }
+
+    let mut by_path: HashMap<PathBuf, Vec<LspTextEdit>> = HashMap::new();
+    if let Some(changes) = result.get("changes").and_then(Value::as_object) {
+        for (uri, arr) in changes {
+            let Some(path) = file_uri_to_path(uri) else {
+                continue;
+            };
+            if let Some(edits_arr) = arr.as_array() {
+                let entry = by_path.entry(path).or_default();
+                for e in edits_arr.iter().filter_map(parse_edit) {
+                    entry.push(e);
+                }
+            }
+        }
+    }
+    if let Some(doc_changes) = result.get("documentChanges").and_then(Value::as_array) {
+        for dc in doc_changes {
+            let Some(uri) = dc
+                .get("textDocument")
+                .and_then(|td| td.get("uri"))
+                .and_then(Value::as_str)
+            else {
+                continue;
+            };
+            let Some(path) = file_uri_to_path(uri) else {
+                continue;
+            };
+            if let Some(edits_arr) = dc.get("edits").and_then(Value::as_array) {
+                let entry = by_path.entry(path).or_default();
+                for e in edits_arr.iter().filter_map(parse_edit) {
+                    entry.push(e);
+                }
+            }
+        }
+    }
+    let mut out: Vec<LspFileTextEdit> = by_path
+        .into_iter()
+        .filter(|(_, edits)| !edits.is_empty())
+        .map(|(path, edits)| LspFileTextEdit { path, edits })
+        .collect();
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
+}
+
+pub fn apply_lsp_text_edits(content: &str, edits: &[LspTextEdit]) -> String {
+    if edits.is_empty() {
+        return content.to_string();
+    }
+    let mut line_starts: Vec<usize> = vec![0];
+    for (idx, b) in content.bytes().enumerate() {
+        if b == b'\n' {
+            line_starts.push(idx + 1);
+        }
+    }
+
+    let pos_to_byte = |line: u32, col: u32| -> usize {
+        let l = (line as usize).min(line_starts.len().saturating_sub(1));
+        let start = line_starts[l];
+        let end = line_starts.get(l + 1).copied().unwrap_or(content.len());
+        let slice = &content[start..end];
+        let mut byte_off = 0usize;
+        for (i, ch) in slice.chars().enumerate() {
+            if i == col as usize {
+                return start + byte_off;
+            }
+            byte_off += ch.len_utf8();
+        }
+        start + byte_off
+    };
+
+    let mut ranges: Vec<(usize, usize, &str)> = edits
+        .iter()
+        .map(|e| {
+            let s = pos_to_byte(e.start_line, e.start_char);
+            let en = pos_to_byte(e.end_line, e.end_char);
+            (s.min(en), s.max(en), e.new_text.as_str())
+        })
+        .collect();
+    ranges.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+
+    let mut out = content.to_string();
+    for (s, e, replacement) in ranges {
+        if s <= e && e <= out.len() {
+            out.replace_range(s..e, replacement);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -842,5 +1275,39 @@ mod tests {
             other => panic!("unexpected {:?}", other),
         }
         assert!(ev_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn parses_definition_hover_completion_and_applies_rename_edits() {
+        let locs = parse_definition_locations(&json!([{
+            "targetUri": "file:///C:/repo/src/lib.rs",
+            "targetSelectionRange": { "start": { "line": 12, "character": 4 }, "end": { "line": 12, "character": 10 } }
+        }]));
+        assert_eq!(locs.len(), 1);
+        assert_eq!(locs[0].line, 12);
+
+        let hover = parse_hover_text(&json!({
+            "contents": { "kind": "markdown", "value": "```rust\nfn foo() -> i32\n```" }
+        }))
+        .unwrap();
+        assert!(hover.contains("fn foo()"));
+
+        let items = parse_completion_items(&json!({
+            "items": [{ "label": "println!", "insertText": "println!(\"${1:msg}\")$0", "detail": "macro" }]
+        }));
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].insert_text, "println!(\"msg\")");
+
+        let ws_edits = parse_workspace_edit(&json!({
+            "changes": {
+                "file:///C:/repo/src/lib.rs": [
+                    { "range": { "start": { "line": 0, "character": 3 }, "end": { "line": 0, "character": 6 } }, "newText": "bar" },
+                    { "range": { "start": { "line": 1, "character": 4 }, "end": { "line": 1, "character": 7 } }, "newText": "bar" }
+                ]
+            }
+        }));
+        assert_eq!(ws_edits.len(), 1);
+        let updated = apply_lsp_text_edits("fn foo() {}\nlet foo = 1;\n", &ws_edits[0].edits);
+        assert_eq!(updated, "fn bar() {}\nlet bar = 1;\n");
     }
 }

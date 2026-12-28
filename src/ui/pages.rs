@@ -7,8 +7,8 @@ use crate::lsp::LspKind;
 use crate::model::Page;
 use crate::state::{Message, TucanoApp};
 use crate::theme::{
-    boxed, chip, primary_btn, search_input, secondary_btn, thin_scroll, Palette, MEDIUM, MONO,
-    SEMIBOLD,
+    bare_input, boxed, chip, primary_btn, search_input, secondary_btn, thin_scroll, Palette, MEDIUM,
+    MONO, SEMIBOLD,
 };
 
 pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
@@ -33,17 +33,182 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
 
 fn automations_page<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
     let workflow_files = &app.cached_workflow_files;
+    let now = chrono::Local::now();
 
-    let mut col = column![
-        text("Automações e Workflows")
-            .size(20)
+    let header = row![
+        column![
+            text("Automações e Tarefas Agendadas (Cron)")
+                .size(20)
+                .font(SEMIBOLD)
+                .color(p.text),
+            text("Agende prompts recorrentes que executam turnos reais via ACP no projeto selecionado.")
+                .size(13)
+                .color(p.muted),
+        ]
+        .spacing(4),
+        horizontal_space(),
+        button(text("+ Nova automação").size(12.5))
+            .padding([6, 12])
+            .style(primary_btn(p))
+            .on_press(Message::OpenNewCronForm),
+    ]
+    .align_y(Alignment::Center);
+
+    let mut col = column![header].spacing(12);
+
+    if app.cron_form_open {
+        let mut presets_row = row![text("Presets:").size(11.5).color(p.muted)]
+            .spacing(6)
+            .align_y(Alignment::Center);
+        for (label, expr) in crate::scheduler::CRON_PRESETS {
+            presets_row = presets_row.push(
+                button(text(*label).size(11))
+                    .padding([3, 8])
+                    .style(secondary_btn(p))
+                    .on_press(Message::CronPresetSelected((*expr).to_string())),
+            );
+        }
+
+        let mut form = column![
+            text("Nova tarefa agendada").size(14).font(SEMIBOLD).color(p.text),
+            text_input("Nome (ex.: Resumo diário do Git)", &app.cron_name_input)
+                .on_input(Message::CronNameChanged)
+                .padding([7, 10])
+                .size(12.5)
+                .style(search_input(p)),
+            text_input("Expressão cron (5 campos: min hora dia mês dia_semana)", &app.cron_expr_input)
+                .on_input(Message::CronExprChanged)
+                .padding([7, 10])
+                .size(12.5)
+                .font(MONO)
+                .style(search_input(p)),
+            presets_row,
+            text_input("Prompt a executar no agente...", &app.cron_prompt_input)
+                .on_input(Message::CronPromptChanged)
+                .padding([7, 10])
+                .size(12.5)
+                .style(search_input(p)),
+        ]
+        .spacing(8);
+
+        if let Some(err) = &app.cron_error {
+            form = form.push(text(err).size(12).color(p.minus));
+        }
+
+        form = form.push(
+            row![
+                button(text("Salvar automação").size(12.5))
+                    .padding([6, 12])
+                    .style(primary_btn(p))
+                    .on_press(Message::CronSave),
+                button(text("Cancelar").size(12.5))
+                    .padding([6, 12])
+                    .style(secondary_btn(p))
+                    .on_press(Message::CancelCronForm),
+            ]
+            .spacing(8),
+        );
+
+        col = col.push(
+            container(form)
+                .padding(14)
+                .width(Length::Fill)
+                .style(boxed(p.surface, p.border, 10.0)),
+        );
+    }
+
+    if app.scheduled_tasks.is_empty() {
+        col = col.push(
+            container(
+                text("Nenhuma tarefa cron cadastrada ainda. Clique em '+ Nova automação' para criar a primeira.")
+                    .size(12.5)
+                    .color(p.muted),
+            )
+            .padding(14)
+            .width(Length::Fill)
+            .style(boxed(p.surface, p.border, 10.0)),
+        );
+    } else {
+        for task in &app.scheduled_tasks {
+            let proj_name = app
+                .projects
+                .iter()
+                .find(|pr| pr.id == task.project_id)
+                .map(|pr| pr.name.as_str())
+                .unwrap_or("Projeto ativo");
+            let next_str = crate::scheduler::next_run_label(&task.cron_expr, now);
+            let status_label = if task.enabled { "Ativa" } else { "Pausada" };
+            let status_color = if task.enabled { p.ok } else { p.muted };
+
+            let mut actions = row![
+                button(text("Executar agora").size(11.5))
+                    .padding([4, 9])
+                    .style(primary_btn(p))
+                    .on_press(Message::RunScheduledTaskNow(task.id)),
+                button(text(if task.enabled { "Pausar" } else { "Ativar" }).size(11.5))
+                    .padding([4, 9])
+                    .style(secondary_btn(p))
+                    .on_press(Message::ToggleScheduledTask(task.id)),
+            ]
+            .spacing(6);
+
+            if let Some(conv_id) = task.last_conversation_id {
+                actions = actions.push(
+                    button(text("Abrir conversa").size(11.5))
+                        .padding([4, 9])
+                        .style(secondary_btn(p))
+                        .on_press(Message::SelectConversation(conv_id)),
+                );
+            }
+
+            actions = actions.push(
+                button(text("Remover").size(11.5))
+                    .padding([4, 9])
+                    .style(secondary_btn(p))
+                    .on_press(Message::DeleteScheduledTask(task.id)),
+            );
+
+            let meta = format!(
+                "Projeto: {} · Cron: {} · Próxima: {}{}",
+                proj_name,
+                task.cron_expr,
+                next_str,
+                task.last_run
+                    .as_ref()
+                    .map(|lr| format!(" · Última: {}", lr))
+                    .unwrap_or_default()
+            );
+
+            col = col.push(
+                container(
+                    column![
+                        row![
+                            text(&task.name).size(14).font(SEMIBOLD).color(p.text),
+                            horizontal_space(),
+                            container(text(status_label).size(11).color(status_color))
+                                .padding([2, 8])
+                                .style(chip(p.panel, 6.0)),
+                        ]
+                        .align_y(Alignment::Center),
+                        text(meta).size(11.5).font(MONO).color(p.muted),
+                        text(&task.prompt).size(12.5).color(p.text_2),
+                        actions,
+                    ]
+                    .spacing(6),
+                )
+                .padding(14)
+                .width(Length::Fill)
+                .style(boxed(p.surface, p.border, 10.0)),
+            );
+        }
+    }
+
+    col = col.push(
+        text("Workflows detectados no workspace (.agent/workflows e .github/workflows)")
+            .size(14)
             .font(SEMIBOLD)
             .color(p.text),
-        text("Tarefas agendadas (cron) entrarão na v2 junto ao motor de API. Abaixo estão os arquivos de workflow encontrados no workspace atual:")
-            .size(13)
-            .color(p.muted),
-    ]
-    .spacing(10);
+    );
 
     if workflow_files.is_empty() {
         col = col.push(
@@ -68,16 +233,78 @@ fn automations_page<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> 
 fn customizations_page<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
     let docs = &app.cached_customization_docs;
 
-    let mut col = column![
+    let header_actions = row![
         text("Customizações (Skills, Rules e Instruções)")
             .size(20)
             .font(SEMIBOLD)
             .color(p.text),
-        text("Arquivos de regras e instruções detectados no workspace ativo:")
+        horizontal_space(),
+        button(text("+ Nova Skill").size(12))
+            .padding([5, 11])
+            .style(primary_btn(p))
+            .on_press(Message::ToggleSkillForm),
+        button(text("AGENTS.md").size(12))
+            .padding([5, 10])
+            .style(secondary_btn(p))
+            .on_press(Message::CreateAgentsMdFile),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    let mut col = column![
+        header_actions,
+        text("Gerencie skills (.agents/skills/*/SKILL.md) e regras do workspace ativo:")
             .size(13)
             .color(p.muted),
     ]
     .spacing(10);
+
+    if let Some(notice) = &app.skill_notice {
+        col = col.push(
+            container(text(notice).size(12).color(p.ok))
+                .padding([6, 10])
+                .width(Length::Fill)
+                .style(boxed(p.ok_bg, p.border, 8.0)),
+        );
+    }
+
+    if app.skill_form_open {
+        let form = container(
+            column![
+                text("Criar nova Skill (.agents/skills/<nome>/SKILL.md)")
+                    .size(13)
+                    .font(SEMIBOLD)
+                    .color(p.text),
+                text_input("Nome da skill (ex.: code-review-local)", &app.skill_name_input)
+                    .on_input(Message::SkillNameChanged)
+                    .padding([6, 10])
+                    .size(12.5)
+                    .style(bare_input(p)),
+                text_input("Descrição curta de quando ativar...", &app.skill_desc_input)
+                    .on_input(Message::SkillDescChanged)
+                    .on_submit(Message::CreateSkillFile)
+                    .padding([6, 10])
+                    .size(12.5)
+                    .style(bare_input(p)),
+                row![
+                    button(text("Criar e abrir no Editor").size(12))
+                        .padding([5, 12])
+                        .style(primary_btn(p))
+                        .on_press(Message::CreateSkillFile),
+                    button(text("Cancelar").size(12))
+                        .padding([5, 10])
+                        .style(secondary_btn(p))
+                        .on_press(Message::ToggleSkillForm),
+                ]
+                .spacing(8),
+            ]
+            .spacing(8),
+        )
+        .padding(14)
+        .width(Length::Fill)
+        .style(boxed(p.surface, p.border, 10.0));
+        col = col.push(form);
+    }
 
     if docs.is_empty() {
         col = col.push(
@@ -92,7 +319,30 @@ fn customizations_page<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Messag
         );
     } else {
         for (rel, full) in docs {
-            col = col.push(file_link_card(rel.clone(), full.clone(), p));
+            let card = container(
+                row![
+                    column![
+                        text(rel).size(13).font(MEDIUM).color(p.text),
+                        text(full.display().to_string()).size(11).font(MONO).color(p.muted),
+                    ]
+                    .spacing(2)
+                    .width(Length::Fill),
+                    button(text("Usar no chat").size(11.5))
+                        .padding([4, 9])
+                        .style(secondary_btn(p))
+                        .on_press(Message::UseCustomizationInChat(rel.clone())),
+                    button(text("Editar").size(11.5))
+                        .padding([4, 9])
+                        .style(secondary_btn(p))
+                        .on_press(Message::OpenFile(full.clone())),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .padding([10, 12])
+            .width(Length::Fill)
+            .style(boxed(p.surface, p.border, 10.0));
+            col = col.push(card);
         }
     }
 
@@ -225,6 +475,7 @@ fn settings_page<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         .style(boxed(p.surface, p.border, 12.0)),
         lsp_settings_card(app, p),
         mcp_settings_card(app, p),
+        providers_settings_card(app, p),
     ]
     .spacing(14)
     .into()
@@ -543,6 +794,89 @@ fn mcp_settings_card<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message>
         .width(Length::Fill)
         .style(boxed(p.surface, p.border, 12.0))
         .into()
+}
+
+fn providers_settings_card<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
+    let mut list = column![].spacing(6);
+    for st in &app.detected_providers {
+        let is_selected = app.active_provider == st.provider;
+        let status_txt = if st.is_installed() {
+            "Instalado"
+        } else {
+            "Não encontrado no PATH"
+        };
+        let status_color = if st.is_installed() { p.ok } else { p.muted };
+        let path_hint = st
+            .binary_path
+            .as_ref()
+            .map(|pb| pb.display().to_string())
+            .unwrap_or_else(|| format!("CLI esperada: {}", st.provider.binary_name()));
+
+        let mut row_el = row![
+            column![
+                text(st.provider.label()).size(12.5).font(MEDIUM).color(p.text),
+                text(path_hint).size(11).font(MONO).color(p.muted),
+            ]
+            .spacing(2),
+            horizontal_space(),
+            container(text(status_txt).size(10.5).color(status_color))
+                .padding([2, 8])
+                .style(chip(p.panel, 6.0)),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        if is_selected {
+            row_el = row_el.push(
+                container(text("Ativo").size(10.5).color(p.accent))
+                    .padding([2, 8])
+                    .style(chip(p.panel, 6.0)),
+            );
+        } else if st.is_installed() {
+            row_el = row_el.push(
+                button(text("Selecionar").size(11.5))
+                    .padding([4, 9])
+                    .style(secondary_btn(p))
+                    .on_press(Message::SelectProvider(st.provider)),
+            );
+        }
+
+        list = list.push(
+            container(row_el)
+                .padding([8, 10])
+                .width(Length::Fill)
+                .style(boxed(p.panel, p.hairline, 8.0)),
+        );
+    }
+
+    container(
+        column![
+            row![
+                column![
+                    text("Provedores CLI (BYOS)")
+                        .size(14)
+                        .font(MEDIUM)
+                        .color(p.text),
+                    text("Detecta CLIs oficiais instaladas no PATH (sem leitura de credenciais internas).")
+                        .size(12.5)
+                        .color(p.muted),
+                ]
+                .spacing(3),
+                horizontal_space(),
+                button(text("Redetectar").size(11.5))
+                    .padding([5, 10])
+                    .style(secondary_btn(p))
+                    .on_press(Message::RefreshProviders),
+            ]
+            .align_y(Alignment::Center),
+            list,
+        ]
+        .spacing(10),
+    )
+    .padding(16)
+    .width(Length::Fill)
+    .style(boxed(p.surface, p.border, 12.0))
+    .into()
 }
 
 fn file_link_card<'a>(rel: String, full: PathBuf, p: Palette) -> Element<'a, Message> {

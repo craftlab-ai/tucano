@@ -35,7 +35,9 @@ use crate::model::{
     Mode, Page, PanelTab, Project, Review, Role, SlashItem, Verification, WorkLog, WorkStep,
     SLASH_COMMANDS,
 };
+use crate::providers::{detect_installed_providers, AgentProvider, ProviderStatus};
 use crate::pty::{PtyCommand, PtyEvent, TerminalBuffer};
+use crate::scheduler::{is_due, minute_key, validate_task, ScheduledTask};
 use crate::search::{build_visible_tree, search_files, search_text, FileMatch, TextMatch, TreeRow};
 use crate::storage::{
     default_state_path, load_state_from, save_state_to, PersistedConversation, PersistedMessage,
@@ -48,6 +50,21 @@ pub const LOGO_BYTES: &[u8] = include_bytes!("../tucano-logo-laranja-quadrado.pn
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitCommitSummary {
+    pub hash: String,
+    pub subject: String,
+    pub relative_date: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalTab {
+    pub id: usize,
+    pub title: String,
+    pub cwd: PathBuf,
+    pub pty_key: String,
+}
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -180,9 +197,40 @@ pub enum Message {
     PtySendCtrlC,
     PtyRestart,
     ClearTerminal,
+    NewTerminalTab,
+    SelectTerminalTab(usize),
+    CloseTerminalTab(usize),
 
-    // Track C — LSP Diagnostics
+    // Track C — LSP Diagnostics & Code Intelligence
     Lsp(LspEvent),
+    LspRequestDefinition,
+    LspRequestHover,
+    LspRequestCompletion,
+    LspAcceptCompletion(usize),
+    LspDismissPopups,
+    LspOpenRename,
+    LspRenameInputChanged(String),
+    LspSubmitRename,
+    // Live remote control bridge (used by tucano-mcp)
+    Control(crate::control::ControlEvent),
+
+    // Scheduled Tasks (Cron)
+    SchedulerTick,
+    OpenNewCronForm,
+    CancelCronForm,
+    CronNameChanged(String),
+    CronExprChanged(String),
+    CronPromptChanged(String),
+    CronPresetSelected(String),
+    CronSave,
+    ToggleScheduledTask(usize),
+    DeleteScheduledTask(usize),
+    RunScheduledTaskNow(usize),
+
+    // Multi-provider BYOS
+    SelectProvider(AgentProvider),
+    RefreshProviders,
+
     ToggleLspEnabled,
     ToggleEditorProblems,
     FixDiagnosticWithAgent(PathBuf, LspDiagnostic),
@@ -203,6 +251,23 @@ pub enum Message {
 
     BrowserUrlChanged(String),
     OpenExternalUrl,
+    CaptureBrowserPreview,
+    BrowserPreviewLoaded(Result<crate::browser::BrowserCapture, String>),
+    AttachBrowserPreviewToChat,
+    SelectBrowserHistory(String),
+    // Customizations / Skills manager
+    ToggleSkillForm,
+    SkillNameChanged(String),
+    SkillDescChanged(String),
+    CreateSkillFile,
+    CreateAgentsMdFile,
+    UseCustomizationInChat(String),
+    // Git history in Review tab
+    ToggleGitHistory,
+    GitHistoryLoaded(Vec<GitCommitSummary>),
+    InspectGitCommit(String),
+    GitCommitDiffLoaded(String, Result<String, String>),
+    CloseGitCommitDiff,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -309,6 +374,8 @@ pub struct TucanoApp {
     pub pty_buffers: HashMap<String, TerminalBuffer>,
     pub pty_spawned: HashSet<String>,
     pty_active_gen: HashMap<String, u64>,
+    pub terminal_tabs: Vec<TerminalTab>,
+    pub active_terminal_tab: HashMap<PathBuf, usize>,
     pub pty_notice: Option<String>,
     pub term_input: String,
 
@@ -317,6 +384,11 @@ pub struct TucanoApp {
     pub lsp_tx: Option<mpsc::UnboundedSender<LspCommand>>,
     pub lsp_statuses: HashMap<(LspKind, PathBuf), LspStatus>,
     pub lsp_diagnostics: HashMap<PathBuf, Vec<LspDiagnostic>>,
+    pub lsp_hover_text: Option<String>,
+    pub lsp_completions: Vec<crate::lsp::LspCompletionItem>,
+    pub lsp_completion_selected: usize,
+    pub lsp_rename_open: bool,
+    pub lsp_rename_input: String,
 
     // MCP servers (ACP)
     pub mcp_servers: Vec<McpServerConfig>,
@@ -331,7 +403,34 @@ pub struct TucanoApp {
     pub mcp_kv_input: String,
     pub mcp_error: Option<String>,
 
+    // Scheduled Tasks (Cron)
+    pub scheduled_tasks: Vec<ScheduledTask>,
+    pub cron_form_open: bool,
+    pub cron_name_input: String,
+    pub cron_expr_input: String,
+    pub cron_prompt_input: String,
+    pub cron_error: Option<String>,
+
+    // Multi-provider BYOS
+    pub active_provider: AgentProvider,
+    pub detected_providers: Vec<ProviderStatus>,
+
     pub browser_url: String,
+    pub browser_loading: bool,
+    pub browser_preview_handle: Option<Handle>,
+    pub browser_preview_png: Option<Vec<u8>>,
+    pub browser_preview_url: Option<String>,
+    pub browser_history: Vec<String>,
+    pub browser_error: Option<String>,
+    // Skills / Customizations manager
+    pub skill_form_open: bool,
+    pub skill_name_input: String,
+    pub skill_desc_input: String,
+    pub skill_notice: Option<String>,
+    // Git commit history in Review
+    pub git_history_open: bool,
+    pub git_history: Vec<GitCommitSummary>,
+    pub git_commit_diff: Option<(String, String)>,
     pub copied_msg_id: Option<usize>,
 
     state_path: PathBuf,
@@ -350,6 +449,7 @@ impl TucanoApp {
         let mut preferred_effort: Option<String> = None;
         let mut lsp_enabled = true;
         let mut mcp_servers: Vec<McpServerConfig> = Vec::new();
+        let mut scheduled_tasks: Vec<ScheduledTask> = Vec::new();
         let mut projects: Vec<Project> = Vec::new();
         let mut active_project_id: usize = 1;
         let mut conversations: Vec<Conversation> = Vec::new();
@@ -359,6 +459,7 @@ impl TucanoApp {
         if let Some(saved) = load_or_backup_state(&state_path) {
             lsp_enabled = saved.lsp_enabled;
             mcp_servers = saved.mcp_servers;
+            scheduled_tasks = saved.scheduled_tasks;
             let loaded_projects: Vec<Project> = saved
                 .projects
                 .into_iter()
@@ -477,6 +578,9 @@ impl TucanoApp {
                 next_id = base_msg_id + offset + 10;
                 if let Some(max_mcp_id) = mcp_servers.iter().map(|s| s.id).max() {
                     next_id = next_id.max(max_mcp_id + 1);
+                }
+                if let Some(max_cron_id) = scheduled_tasks.iter().map(|t| t.id).max() {
+                    next_id = next_id.max(max_cron_id + 1);
                 }
 
                 projects = loaded_projects;
@@ -622,12 +726,19 @@ impl TucanoApp {
             pty_buffers: HashMap::new(),
             pty_spawned: HashSet::new(),
             pty_active_gen: HashMap::new(),
+            terminal_tabs: Vec::new(),
+            active_terminal_tab: HashMap::new(),
             pty_notice: None,
             term_input: String::new(),
             lsp_enabled,
             lsp_tx: None,
             lsp_statuses: HashMap::new(),
             lsp_diagnostics: HashMap::new(),
+            lsp_hover_text: None,
+            lsp_completions: Vec::new(),
+            lsp_completion_selected: 0,
+            lsp_rename_open: false,
+            lsp_rename_input: String::new(),
             mcp_servers,
             acp_mcp_capabilities: McpCapabilities::default(),
             mcp_form_open: false,
@@ -639,7 +750,28 @@ impl TucanoApp {
             mcp_url_input: String::new(),
             mcp_kv_input: String::new(),
             mcp_error: None,
+            scheduled_tasks,
+            cron_form_open: false,
+            cron_name_input: String::new(),
+            cron_expr_input: "0 9 * * 1-5".into(),
+            cron_prompt_input: String::new(),
+            cron_error: None,
+            active_provider: AgentProvider::Antigravity,
+            detected_providers: detect_installed_providers(),
             browser_url: "https://antigravity.google".into(),
+            browser_loading: false,
+            browser_preview_handle: None,
+            browser_preview_png: None,
+            browser_preview_url: None,
+            browser_history: Vec::new(),
+            browser_error: None,
+            skill_form_open: false,
+            skill_name_input: String::new(),
+            skill_desc_input: String::new(),
+            skill_notice: None,
+            git_history_open: false,
+            git_history: Vec::new(),
+            git_commit_diff: None,
             copied_msg_id: None,
             state_path,
             next_id,
@@ -659,6 +791,8 @@ impl TucanoApp {
             crate::acp::subscription().map(Message::Acp),
             crate::pty::subscription().map(Message::Pty),
             crate::lsp::subscription().map(Message::Lsp),
+            crate::control::subscription().map(Message::Control),
+            iced::time::every(std::time::Duration::from_secs(30)).map(|_| Message::SchedulerTick),
             keyboard::on_key_press(handle_shortcut),
         ])
     }
@@ -691,7 +825,38 @@ impl TucanoApp {
     }
 
     pub fn active_pty_key(&self) -> String {
-        self.active_cwd().to_string_lossy().into_owned()
+        let cwd = self.active_cwd();
+        if let Some(&tab_id) = self.active_terminal_tab.get(&cwd) {
+            if let Some(tab) = self.terminal_tabs.iter().find(|t| t.id == tab_id && t.cwd == cwd) {
+                return tab.pty_key.clone();
+            }
+        }
+        if let Some(tab) = self.terminal_tabs.iter().find(|t| t.cwd == cwd) {
+            return tab.pty_key.clone();
+        }
+        cwd.to_string_lossy().into_owned()
+    }
+
+    pub fn terminal_tabs_for_active_cwd(&self) -> Vec<&TerminalTab> {
+        let cwd = self.active_cwd();
+        self.terminal_tabs.iter().filter(|t| t.cwd == cwd).collect()
+    }
+
+    fn ensure_default_terminal_tab(&mut self) -> String {
+        let cwd = self.active_cwd();
+        if !self.terminal_tabs.iter().any(|t| t.cwd == cwd) {
+            let id = self.alloc_id();
+            let pty_key = cwd.to_string_lossy().into_owned();
+            self.terminal_tabs.push(TerminalTab {
+                id,
+                title: "Terminal 1".into(),
+                cwd: cwd.clone(),
+                pty_key: pty_key.clone(),
+            });
+            self.active_terminal_tab.insert(cwd, id);
+            return pty_key;
+        }
+        self.active_pty_key()
     }
 
     pub fn worker_key_for_conv(&self, conv_id: usize) -> String {
@@ -819,8 +984,19 @@ impl TucanoApp {
         }
     }
 
+    fn active_editor_lsp_pos(&self) -> Option<(PathBuf, LspKind, PathBuf, u32, u32)> {
+        if !self.lsp_enabled {
+            return None;
+        }
+        let active_id = self.active_editor_tab?;
+        let tab = self.editor_tabs.iter().find(|t| t.id == active_id)?;
+        let kind = kind_for_path(&tab.path)?;
+        let (line, col) = tab.content.cursor_position();
+        Some((tab.lsp_root.clone(), kind, tab.path.clone(), line as u32, col as u32))
+    }
+
     fn ensure_pty_for_active(&mut self) {
-        let key = self.active_pty_key();
+        let key = self.ensure_default_terminal_tab();
         if self.pty_spawned.contains(&key) {
             return;
         }
@@ -863,6 +1039,7 @@ impl TucanoApp {
             selected_effort,
             lsp_enabled: self.lsp_enabled,
             mcp_servers: self.mcp_servers.clone(),
+            scheduled_tasks: self.scheduled_tasks.clone(),
             projects: self
                 .projects
                 .iter()
@@ -2793,6 +2970,49 @@ impl TucanoApp {
                 let key = self.active_pty_key();
                 self.pty_buffers.entry(key).or_default().clear();
             }
+            Message::NewTerminalTab => {
+                let cwd = self.active_cwd();
+                let _ = self.ensure_default_terminal_tab();
+                let count = self.terminal_tabs.iter().filter(|t| t.cwd == cwd).count();
+                let id = self.alloc_id();
+                let pty_key = format!("{}#{}", cwd.to_string_lossy(), id);
+                self.terminal_tabs.push(TerminalTab {
+                    id,
+                    title: format!("Terminal {}", count + 1),
+                    cwd: cwd.clone(),
+                    pty_key,
+                });
+                self.active_terminal_tab.insert(cwd, id);
+                self.ensure_pty_for_active();
+            }
+            Message::SelectTerminalTab(tab_id) => {
+                let cwd = self.active_cwd();
+                if self.terminal_tabs.iter().any(|t| t.id == tab_id && t.cwd == cwd) {
+                    self.active_terminal_tab.insert(cwd, tab_id);
+                    self.ensure_pty_for_active();
+                }
+            }
+            Message::CloseTerminalTab(tab_id) => {
+                if let Some(pos) = self.terminal_tabs.iter().position(|t| t.id == tab_id) {
+                    let removed = self.terminal_tabs.remove(pos);
+                    self.pty_spawned.remove(&removed.pty_key);
+                    self.pty_buffers.remove(&removed.pty_key);
+                    self.pty_active_gen.remove(&removed.pty_key);
+                    if let Some(tx) = &self.pty_tx {
+                        let _ = tx.send(PtyCommand::Close { key: removed.pty_key });
+                    }
+                    let next_id = self
+                        .terminal_tabs
+                        .iter()
+                        .find(|t| t.cwd == removed.cwd)
+                        .map(|t| t.id);
+                    if let Some(nid) = next_id {
+                        self.active_terminal_tab.insert(removed.cwd, nid);
+                    } else {
+                        self.active_terminal_tab.remove(&removed.cwd);
+                    }
+                }
+            }
             Message::Lsp(ev) => match ev {
                 LspEvent::Ready(tx) => {
                     self.lsp_tx = Some(tx);
@@ -2807,7 +3027,146 @@ impl TucanoApp {
                         self.lsp_diagnostics.insert(path, items);
                     }
                 }
+                LspEvent::DefinitionResult { locations } => {
+                    if let Some(loc) = locations.first() {
+                        self.open_file_in_editor(loc.path.clone(), Some(loc.line as usize + 1));
+                        self.editor_notice = Some(format!(
+                            "Definição: {}:{}",
+                            loc.path.file_name().and_then(|n| n.to_str()).unwrap_or("arquivo"),
+                            loc.line + 1
+                        ));
+                    } else {
+                        self.editor_notice = Some("Nenhuma definição encontrada pelo LSP.".into());
+                    }
+                }
+                LspEvent::HoverResult { markdown } => {
+                    if markdown.trim().is_empty() {
+                        self.lsp_hover_text = None;
+                        self.editor_notice = Some("Sem informações de hover neste símbolo.".into());
+                    } else {
+                        self.lsp_hover_text = Some(markdown);
+                    }
+                }
+                LspEvent::CompletionResult { items } => {
+                    if items.is_empty() {
+                        self.lsp_completions.clear();
+                        self.editor_notice = Some("Nenhuma sugestão de autocomplete.".into());
+                    } else {
+                        self.lsp_completions = items;
+                        self.lsp_completion_selected = 0;
+                    }
+                }
+                LspEvent::RenameResult { edits } => {
+                    self.lsp_rename_open = false;
+                    if edits.is_empty() {
+                        self.editor_notice = Some("Nenhuma ocorrência renomeada pelo LSP.".into());
+                    } else {
+                        let mut files_touched = 0usize;
+                        let mut total_edits = 0usize;
+                        for fe in edits {
+                            total_edits += fe.edits.len();
+                            if let Some(tab) = self.editor_tabs.iter_mut().find(|t| t.path == fe.path) {
+                                let updated = crate::lsp::apply_lsp_text_edits(&tab.content.text(), &fe.edits);
+                                tab.content = text_editor::Content::with_text(&updated);
+                                tab.dirty = true;
+                                tab.lsp_version += 1;
+                                files_touched += 1;
+                            } else if let Ok(raw) = std::fs::read_to_string(&fe.path) {
+                                let updated = crate::lsp::apply_lsp_text_edits(&raw, &fe.edits);
+                                if std::fs::write(&fe.path, updated).is_ok() {
+                                    files_touched += 1;
+                                }
+                            }
+                        }
+                        self.editor_notice = Some(format!(
+                            "Renomeado: {} edição(ões) em {} arquivo(s).",
+                            total_edits, files_touched
+                        ));
+                    }
+                }
+                LspEvent::RequestError(err) => {
+                    self.editor_notice = Some(format!("Erro LSP: {}", err));
+                }
             },
+            Message::LspRequestDefinition => {
+                if let Some((root, kind, path, line, character)) = self.active_editor_lsp_pos() {
+                    self.send_lsp(LspCommand::Definition { root, kind, path, line, character });
+                } else {
+                    self.editor_notice = Some("LSP indisponível para este arquivo.".into());
+                }
+            }
+            Message::LspRequestHover => {
+                if let Some((root, kind, path, line, character)) = self.active_editor_lsp_pos() {
+                    self.send_lsp(LspCommand::Hover { root, kind, path, line, character });
+                } else {
+                    self.editor_notice = Some("LSP indisponível para este arquivo.".into());
+                }
+            }
+            Message::LspRequestCompletion => {
+                if let Some((root, kind, path, line, character)) = self.active_editor_lsp_pos() {
+                    self.send_lsp(LspCommand::Completion { root, kind, path, line, character });
+                } else {
+                    self.editor_notice = Some("LSP indisponível para este arquivo.".into());
+                }
+            }
+            Message::LspAcceptCompletion(idx) => {
+                if let Some(item) = self.lsp_completions.get(idx).cloned() {
+                    let active_id = self.active_editor_tab;
+                    if let Some(tab) = active_id.and_then(|id| self.editor_tabs.iter_mut().find(|t| t.id == id)) {
+                        tab.content.perform(text_editor::Action::Edit(text_editor::Edit::Paste(
+                            std::sync::Arc::new(item.insert_text),
+                        )));
+                        tab.dirty = true;
+                        tab.lsp_version += 1;
+                        if self.lsp_enabled {
+                            if let Some(kind) = kind_for_path(&tab.path) {
+                                let cmd = LspCommand::DidChange {
+                                    root: tab.lsp_root.clone(),
+                                    kind,
+                                    path: tab.path.clone(),
+                                    version: tab.lsp_version,
+                                    text: tab.content.text(),
+                                };
+                                self.send_lsp(cmd);
+                            }
+                        }
+                    }
+                }
+                self.lsp_completions.clear();
+                self.lsp_completion_selected = 0;
+            }
+            Message::LspDismissPopups => {
+                self.lsp_hover_text = None;
+                self.lsp_completions.clear();
+                self.lsp_completion_selected = 0;
+                self.lsp_rename_open = false;
+            }
+            Message::LspOpenRename => {
+                if self.active_editor_lsp_pos().is_some() {
+                    self.lsp_rename_open = true;
+                    self.lsp_rename_input.clear();
+                } else {
+                    self.editor_notice = Some("LSP indisponível para renomear neste arquivo.".into());
+                }
+            }
+            Message::LspRenameInputChanged(val) => {
+                self.lsp_rename_input = val;
+            }
+            Message::LspSubmitRename => {
+                let new_name = self.lsp_rename_input.trim().to_string();
+                if new_name.is_empty() {
+                    self.lsp_rename_open = false;
+                } else if let Some((root, kind, path, line, character)) = self.active_editor_lsp_pos() {
+                    self.send_lsp(LspCommand::Rename {
+                        root,
+                        kind,
+                        path,
+                        line,
+                        character,
+                        new_name,
+                    });
+                }
+            }
             Message::ToggleLspEnabled => {
                 self.lsp_enabled = !self.lsp_enabled;
                 if !self.lsp_enabled {
@@ -2989,15 +3348,627 @@ impl TucanoApp {
             }
             Message::BrowserUrlChanged(u) => {
                 self.browser_url = u;
+                self.browser_error = None;
             }
             Message::OpenExternalUrl => {
-                let url = self.browser_url.trim().to_string();
-                if !url.is_empty() && (url.starts_with("https://") || url.starts_with("http://")) {
+                let raw = self.browser_url.trim().to_string();
+                if let Ok(url) = crate::browser::normalize_url(&raw) {
                     open_in_browser(&url);
+                }
+            }
+            Message::CaptureBrowserPreview => {
+                let url = self.browser_url.clone();
+                self.browser_loading = true;
+                self.browser_error = None;
+                return Task::perform(
+                    crate::browser::capture_page_preview(url),
+                    Message::BrowserPreviewLoaded,
+                );
+            }
+            Message::BrowserPreviewLoaded(res) => {
+                self.browser_loading = false;
+                match res {
+                    Ok(cap) => {
+                        let handle = Handle::from_bytes(cap.png_bytes.clone());
+                        self.browser_url = cap.url.clone();
+                        self.browser_preview_url = Some(cap.url.clone());
+                        self.browser_preview_handle = Some(handle);
+                        self.browser_preview_png = Some(cap.png_bytes);
+                        self.browser_error = None;
+                        self.browser_history.retain(|u| u != &cap.url);
+                        self.browser_history.insert(0, cap.url);
+                        self.browser_history.truncate(8);
+                    }
+                    Err(e) => {
+                        self.browser_error = Some(e);
+                    }
+                }
+            }
+            Message::AttachBrowserPreviewToChat => {
+                if let Some(bytes) = self.browser_preview_png.clone() {
+                    let id = self.alloc_id();
+                    let label = self
+                        .browser_preview_url
+                        .as_deref()
+                        .unwrap_or("preview")
+                        .replace("https://", "")
+                        .replace("http://", "");
+                    let short: String = label.chars().take(24).collect();
+                    let name = format!("preview-{}.png", short.replace('/', "_"));
+                    let handle = Handle::from_bytes(bytes.clone());
+                    self.composer_images.push(AttachedImage {
+                        id,
+                        name,
+                        mime_type: "image/png".into(),
+                        bytes,
+                        handle,
+                    });
+                    self.page = Page::Conversation;
+                    self.composer_notice = Some("Preview do navegador anexado ao chat.".into());
+                }
+            }
+            Message::SelectBrowserHistory(url) => {
+                self.browser_url = url;
+                return self.update(Message::CaptureBrowserPreview);
+            }
+            Message::ToggleSkillForm => {
+                self.skill_form_open = !self.skill_form_open;
+                self.skill_notice = None;
+            }
+            Message::SkillNameChanged(v) => {
+                self.skill_name_input = v;
+                self.skill_notice = None;
+            }
+            Message::SkillDescChanged(v) => {
+                self.skill_desc_input = v;
+                self.skill_notice = None;
+            }
+            Message::CreateSkillFile => {
+                let raw_name = self.skill_name_input.trim();
+                let slug: String = raw_name
+                    .to_ascii_lowercase()
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                    .collect::<String>()
+                    .trim_matches('-')
+                    .to_string();
+                if slug.is_empty() {
+                    self.skill_notice = Some("Informe um nome válido para a skill.".into());
+                    return Task::none();
+                }
+                let desc = self.skill_desc_input.trim();
+                let desc = if desc.is_empty() {
+                    "Instruções personalizadas para o agente."
+                } else {
+                    desc
+                };
+                let skill_dir = self.active_cwd().join(".agents").join("skills").join(&slug);
+                let skill_file = skill_dir.join("SKILL.md");
+                if let Err(e) = std::fs::create_dir_all(&skill_dir) {
+                    self.skill_notice = Some(format!("Erro ao criar pasta da skill: {}", e));
+                    return Task::none();
+                }
+                let content = format!(
+                    "---\nname: {}\ndescription: {}\n---\n\n# {}\n\nDescreva aqui o passo a passo, regras e critérios de validação desta skill.\n",
+                    slug, desc, raw_name
+                );
+                if let Err(e) = std::fs::write(&skill_file, content) {
+                    self.skill_notice = Some(format!("Erro ao gravar SKILL.md: {}", e));
+                    return Task::none();
+                }
+                self.skill_form_open = false;
+                self.skill_name_input.clear();
+                self.skill_desc_input.clear();
+                self.skill_notice = Some(format!("Skill '{}' criada em .agents/skills/{}/SKILL.md", slug, slug));
+                let cwd = self.active_cwd();
+                let (wf, docs, lsp_det) = scan_page_assets(&cwd);
+                self.cached_workflow_files = wf;
+                self.cached_customization_docs = docs;
+                self.cached_lsp_detected = lsp_det;
+                self.open_file_in_editor(skill_file, Some(1));
+            }
+            Message::CreateAgentsMdFile => {
+                let target = self.active_cwd().join("AGENTS.md");
+                if !target.exists() {
+                    let template = "# AGENTS.md\n\n## Regras do Projeto\n- Descreva padrões de código, comandos de teste e restrições obrigatórias.\n";
+                    if let Err(e) = std::fs::write(&target, template) {
+                        self.skill_notice = Some(format!("Erro ao criar AGENTS.md: {}", e));
+                        return Task::none();
+                    }
+                    let cwd = self.active_cwd();
+                    let (wf, docs, lsp_det) = scan_page_assets(&cwd);
+                    self.cached_workflow_files = wf;
+                    self.cached_customization_docs = docs;
+                    self.cached_lsp_detected = lsp_det;
+                }
+                self.open_file_in_editor(target, Some(1));
+            }
+            Message::UseCustomizationInChat(rel) => {
+                self.page = Page::Conversation;
+                if !self.composer_input.is_empty() && !self.composer_input.ends_with(' ') {
+                    self.composer_input.push(' ');
+                }
+                self.composer_input.push_str(&format!("Siga as instruções de `{}`: ", rel));
+            }
+            Message::ToggleGitHistory => {
+                self.git_history_open = !self.git_history_open;
+                if self.git_history_open {
+                    let cwd = self.active_cwd();
+                    return Task::perform(load_git_history(cwd), Message::GitHistoryLoaded);
+                } else {
+                    self.git_commit_diff = None;
+                }
+            }
+            Message::GitHistoryLoaded(items) => {
+                self.git_history = items;
+            }
+            Message::InspectGitCommit(hash) => {
+                let cwd = self.active_cwd();
+                let h = hash.clone();
+                return Task::perform(load_git_commit_diff(cwd, hash), move |res| {
+                    Message::GitCommitDiffLoaded(h.clone(), res)
+                });
+            }
+            Message::GitCommitDiffLoaded(hash, res) => match res {
+                Ok(diff) => {
+                    self.git_commit_diff = Some((hash, diff));
+                }
+                Err(e) => {
+                    self.git_action_notice = Some(e);
+                }
+            },
+            Message::CloseGitCommitDiff => {
+                self.git_commit_diff = None;
+            }
+            Message::SchedulerTick => {
+                let now = Local::now();
+                let due_ids: Vec<usize> = self
+                    .scheduled_tasks
+                    .iter()
+                    .filter(|t| is_due(t, now))
+                    .map(|t| t.id)
+                    .collect();
+                let mut tasks = Vec::new();
+                for tid in due_ids {
+                    tasks.push(self.trigger_scheduled_task(tid, now));
+                }
+                if !tasks.is_empty() {
+                    return Task::batch(tasks);
+                }
+            }
+            Message::OpenNewCronForm => {
+                self.cron_form_open = true;
+                self.cron_name_input.clear();
+                self.cron_expr_input = "0 9 * * 1-5".into();
+                self.cron_prompt_input.clear();
+                self.cron_error = None;
+            }
+            Message::CancelCronForm => {
+                self.cron_form_open = false;
+                self.cron_error = None;
+            }
+            Message::CronNameChanged(v) => {
+                self.cron_name_input = v;
+                self.cron_error = None;
+            }
+            Message::CronExprChanged(v) => {
+                self.cron_expr_input = v;
+                self.cron_error = None;
+            }
+            Message::CronPromptChanged(v) => {
+                self.cron_prompt_input = v;
+                self.cron_error = None;
+            }
+            Message::CronPresetSelected(expr) => {
+                self.cron_expr_input = expr;
+                self.cron_error = None;
+            }
+            Message::CronSave => {
+                let id = self.alloc_id();
+                let task = ScheduledTask {
+                    id,
+                    name: self.cron_name_input.trim().to_string(),
+                    project_id: self.active_project_id,
+                    prompt: self.cron_prompt_input.trim().to_string(),
+                    cron_expr: self.cron_expr_input.trim().to_string(),
+                    mode: self.mode.acp_id().to_string(),
+                    enabled: true,
+                    last_run: None,
+                    last_status: None,
+                    last_conversation_id: None,
+                    last_triggered_minute: None,
+                };
+                match validate_task(&task) {
+                    Ok(()) => {
+                        self.scheduled_tasks.push(task);
+                        self.cron_form_open = false;
+                        self.cron_error = None;
+                        self.persist_state();
+                    }
+                    Err(e) => {
+                        self.cron_error = Some(e);
+                    }
+                }
+            }
+            Message::ToggleScheduledTask(id) => {
+                if let Some(t) = self.scheduled_tasks.iter_mut().find(|t| t.id == id) {
+                    t.enabled = !t.enabled;
+                    self.persist_state();
+                }
+            }
+            Message::DeleteScheduledTask(id) => {
+                let before = self.scheduled_tasks.len();
+                self.scheduled_tasks.retain(|t| t.id != id);
+                if self.scheduled_tasks.len() != before {
+                    self.persist_state();
+                }
+            }
+            Message::RunScheduledTaskNow(id) => {
+                return self.trigger_scheduled_task(id, Local::now());
+            }
+            Message::SelectProvider(prov) => {
+                self.active_provider = prov;
+            }
+            Message::RefreshProviders => {
+                self.detected_providers = detect_installed_providers();
+            }
+            Message::Control(crate::control::ControlEvent::Request(slot)) => {
+                let req = slot.lock().ok().and_then(|mut g| g.take());
+                if let Some(req) = req {
+                    return self.handle_control_request(req);
                 }
             }
         }
         Task::none()
+    }
+
+    fn handle_control_request(&mut self, req: crate::control::ControlRequest) -> Task<Message> {
+        use serde_json::{json, Value};
+
+        let mut task = Task::none();
+        let result: Result<Value, String> = match req.method.as_str() {
+            "status" => {
+                let active_proj = self.active_project().map(|p| {
+                    json!({
+                        "id": p.id,
+                        "name": p.name,
+                        "path": p.path.to_string_lossy(),
+                    })
+                });
+                let active_conv = self.active_conversation().map(|c| {
+                    let rt = self.runtimes.get(&c.id);
+                    json!({
+                        "id": c.id,
+                        "project_id": c.project_id,
+                        "title": c.title,
+                        "message_count": c.messages.len(),
+                        "running": rt.is_some_and(|r| r.running),
+                        "worktree_path": c.worktree_path.as_ref().map(|p| p.to_string_lossy().into_owned()),
+                        "worktree_branch": c.worktree_branch,
+                        "pending_permission": rt.and_then(|r| r.pending_permission.as_ref()).map(|p| json!({
+                            "rpc_id": p.rpc_id,
+                            "title": p.title,
+                            "options": p.options.iter().map(|o| json!({ "option_id": o.option_id, "name": o.name, "kind": o.kind })).collect::<Vec<_>>(),
+                        })),
+                    })
+                });
+                let editor_tabs: Vec<Value> = self
+                    .editor_tabs
+                    .iter()
+                    .map(|t| {
+                        json!({
+                            "id": t.id,
+                            "name": t.name,
+                            "path": t.path.to_string_lossy(),
+                            "dirty": t.dirty,
+                            "active": self.active_editor_tab == Some(t.id),
+                        })
+                    })
+                    .collect();
+                Ok(json!({
+                    "pid": std::process::id(),
+                    "acp_connected": self.acp_connected,
+                    "page": format!("{:?}", self.page),
+                    "panel_open": self.panel_open,
+                    "panel_tab": format!("{:?}", self.panel_tab),
+                    "mode": self.mode.acp_id(),
+                    "model": self.selected_family().map(|f| f.name.clone()),
+                    "effort": self.agy_selected_effort,
+                    "cwd": self.active_cwd().to_string_lossy(),
+                    "active_project": active_proj,
+                    "active_conversation": active_conv,
+                    "editor_tabs": editor_tabs,
+                }))
+            }
+            "list_projects" => {
+                let projects: Vec<Value> = self
+                    .projects
+                    .iter()
+                    .map(|p| {
+                        let convs: Vec<Value> = self
+                            .conversations
+                            .iter()
+                            .filter(|c| c.project_id == p.id)
+                            .map(|c| {
+                                json!({
+                                    "id": c.id,
+                                    "title": c.title,
+                                    "active": c.id == self.active_conversation_id,
+                                    "running": self.runtimes.get(&c.id).is_some_and(|r| r.running),
+                                    "message_count": c.messages.len(),
+                                    "worktree_branch": c.worktree_branch,
+                                })
+                            })
+                            .collect();
+                        json!({
+                            "id": p.id,
+                            "name": p.name,
+                            "path": p.path.to_string_lossy(),
+                            "active": p.id == self.active_project_id,
+                            "conversations": convs,
+                        })
+                    })
+                    .collect();
+                Ok(json!({ "projects": projects }))
+            }
+            "open_project" => {
+                let raw_path = req
+                    .params
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                if raw_path.is_empty() {
+                    Err("Parâmetro 'path' é obrigatório.".into())
+                } else {
+                    let path = PathBuf::from(raw_path);
+                    if !path.is_dir() {
+                        Err(format!("Pasta não encontrada: '{}'", path.display()))
+                    } else if let Some(existing) = self.projects.iter().find(|p| p.path == path) {
+                        let id = existing.id;
+                        task = self.update(Message::SelectProject(id));
+                        Ok(json!({
+                            "project_id": id,
+                            "conversation_id": self.active_conversation_id,
+                            "created": false,
+                            "path": path.to_string_lossy(),
+                        }))
+                    } else {
+                        let id = self.alloc_id();
+                        let name = path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("Projeto")
+                            .to_string();
+                        self.projects.push(Project {
+                            id,
+                            name: name.clone(),
+                            path: path.clone(),
+                            expanded: true,
+                        });
+                        let conv_id = self.create_new_conversation(id);
+                        task = self.switch_to_conversation(conv_id, true);
+                        Ok(json!({
+                            "project_id": id,
+                            "name": name,
+                            "conversation_id": conv_id,
+                            "created": true,
+                            "path": path.to_string_lossy(),
+                        }))
+                    }
+                }
+            }
+            "new_conversation" => {
+                let proj_id = req
+                    .params
+                    .get("project_id")
+                    .and_then(Value::as_u64)
+                    .map(|v| v as usize)
+                    .unwrap_or(self.active_project_id);
+                if !self.projects.iter().any(|p| p.id == proj_id) {
+                    Err(format!("Projeto {} não encontrado.", proj_id))
+                } else {
+                    self.active_project_id = proj_id;
+                    let conv_id = self.create_new_conversation(proj_id);
+                    task = self.switch_to_conversation(conv_id, true);
+                    Ok(json!({ "project_id": proj_id, "conversation_id": conv_id }))
+                }
+            }
+            "select_conversation" => {
+                let Some(conv_id) = req
+                    .params
+                    .get("conversation_id")
+                    .and_then(Value::as_u64)
+                    .map(|v| v as usize)
+                else {
+                    let _ = req.reply_tx.send(Err("Parâmetro 'conversation_id' obrigatório.".into()));
+                    return Task::none();
+                };
+                if !self.conversations.iter().any(|c| c.id == conv_id) {
+                    Err(format!("Conversa {} não encontrada.", conv_id))
+                } else {
+                    task = self.switch_to_conversation(conv_id, true);
+                    Ok(json!({ "conversation_id": conv_id, "project_id": self.active_project_id }))
+                }
+            }
+            "send_prompt" => {
+                let prompt = req
+                    .params
+                    .get("prompt")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                if prompt.is_empty() {
+                    Err("Parâmetro 'prompt' não pode estar vazio.".into())
+                } else {
+                    if let Some(conv_id) = req
+                        .params
+                        .get("conversation_id")
+                        .and_then(Value::as_u64)
+                        .map(|v| v as usize)
+                    {
+                        if !self.conversations.iter().any(|c| c.id == conv_id) {
+                            let _ = req.reply_tx.send(Err(format!("Conversa {} não encontrada.", conv_id)));
+                            return Task::none();
+                        }
+                        if conv_id != self.active_conversation_id {
+                            let _ = self.switch_to_conversation(conv_id, true);
+                        }
+                    }
+                    self.page = Page::Conversation;
+                    self.close_all_overlays();
+                    self.composer_input = prompt.to_string();
+                    task = self.handle_send_prompt();
+                    let cid = self.active_conversation_id;
+                    let running = self.runtimes.get(&cid).is_some_and(|r| r.running);
+                    Ok(json!({
+                        "conversation_id": cid,
+                        "running": running,
+                        "sent": true,
+                    }))
+                }
+            }
+            "get_messages" => {
+                let cid = req
+                    .params
+                    .get("conversation_id")
+                    .and_then(Value::as_u64)
+                    .map(|v| v as usize)
+                    .unwrap_or(self.active_conversation_id);
+                let limit = req
+                    .params
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .map(|v| v as usize)
+                    .unwrap_or(50)
+                    .clamp(1, 200);
+                if let Some(conv) = self.conversations.iter().find(|c| c.id == cid) {
+                    let rt = self.runtimes.get(&cid);
+                    let start = conv.messages.len().saturating_sub(limit);
+                    let msgs: Vec<Value> = conv.messages[start..]
+                        .iter()
+                        .map(|m| {
+                            json!({
+                                "id": m.id,
+                                "role": match m.role {
+                                    Role::User => "user",
+                                    Role::Agent => "agent",
+                                },
+                                "mode": m.mode.acp_id(),
+                                "text": m.text,
+                                "streaming": m.streaming,
+                                "steps": m.work.as_ref().map(|w| w.steps.len()).unwrap_or(0),
+                                "created": m.created.to_rfc3339(),
+                            })
+                        })
+                        .collect();
+                    Ok(json!({
+                        "conversation_id": cid,
+                        "title": conv.title,
+                        "running": rt.is_some_and(|r| r.running),
+                        "pending_permission": rt.and_then(|r| r.pending_permission.as_ref()).map(|p| json!({
+                            "rpc_id": p.rpc_id,
+                            "title": p.title,
+                            "options": p.options.iter().map(|o| json!({ "option_id": o.option_id, "name": o.name, "kind": o.kind })).collect::<Vec<_>>(),
+                        })),
+                        "messages": msgs,
+                    }))
+                } else {
+                    Err(format!("Conversa {} não encontrada.", cid))
+                }
+            }
+            "open_file" => {
+                let raw_path = req
+                    .params
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                let line = req
+                    .params
+                    .get("line")
+                    .and_then(Value::as_u64)
+                    .map(|v| v as usize);
+                if raw_path.is_empty() {
+                    Err("Parâmetro 'path' é obrigatório.".into())
+                } else {
+                    let candidate = PathBuf::from(raw_path);
+                    let resolved = if candidate.is_absolute() {
+                        candidate
+                    } else {
+                        self.active_cwd().join(candidate)
+                    };
+                    if !resolved.is_file() {
+                        Err(format!("Arquivo não encontrado: '{}'", resolved.display()))
+                    } else {
+                        self.open_file_in_editor(resolved.clone(), line);
+                        Ok(json!({
+                            "opened": resolved.to_string_lossy(),
+                            "line": line,
+                            "active_editor_tab": self.active_editor_tab,
+                        }))
+                    }
+                }
+            }
+            "stop_turn" => {
+                task = self.update(Message::CancelTurn);
+                Ok(json!({ "stopped": true, "conversation_id": self.active_conversation_id }))
+            }
+            "respond_permission" => {
+                let Some(rpc_id) = req.params.get("rpc_id").and_then(Value::as_u64) else {
+                    let _ = req.reply_tx.send(Err("Parâmetro 'rpc_id' obrigatório.".into()));
+                    return Task::none();
+                };
+                let option_id = req
+                    .params
+                    .get("option_id")
+                    .and_then(Value::as_str)
+                    .map(String::from);
+                task = self.update(Message::RespondPermission(rpc_id, option_id.clone()));
+                Ok(json!({ "rpc_id": rpc_id, "option_id": option_id, "responded": true }))
+            }
+            "navigate" => {
+                if let Some(p) = req.params.get("page").and_then(Value::as_str) {
+                    self.page = match p.to_ascii_lowercase().as_str() {
+                        "conversation" | "chat" => Page::Conversation,
+                        "automations" => Page::Automations,
+                        "customizations" => Page::Customizations,
+                        "settings" => Page::Settings,
+                        other => {
+                            let _ = req.reply_tx.send(Err(format!("Página desconhecida: '{}'", other)));
+                            return Task::none();
+                        }
+                    };
+                }
+                if let Some(tab) = req.params.get("panel_tab").and_then(Value::as_str) {
+                    self.panel_tab = match tab.to_ascii_lowercase().as_str() {
+                        "summary" => PanelTab::Summary,
+                        "editor" => PanelTab::Editor,
+                        "review" | "diff" => PanelTab::Review,
+                        "browser" => PanelTab::Browser,
+                        "terminal" => PanelTab::Terminal,
+                        "files" => PanelTab::Files,
+                        other => {
+                            let _ = req.reply_tx.send(Err(format!("Aba desconhecida: '{}'", other)));
+                            return Task::none();
+                        }
+                    };
+                    self.panel_open = true;
+                }
+                if let Some(open) = req.params.get("panel_open").and_then(Value::as_bool) {
+                    self.panel_open = open;
+                }
+                Ok(json!({
+                    "page": format!("{:?}", self.page),
+                    "panel_open": self.panel_open,
+                    "panel_tab": format!("{:?}", self.panel_tab),
+                }))
+            }
+            other => Err(format!("Método de controle desconhecido: '{}'", other)),
+        };
+
+        let _ = req.reply_tx.send(result);
+        task
     }
 
     fn normalize_model_selection(&mut self) {
@@ -3414,6 +4385,48 @@ impl TucanoApp {
         load_git_review_task(conv_id, cwd)
     }
 
+    fn trigger_scheduled_task(&mut self, task_id: usize, now: DateTime<Local>) -> Task<Message> {
+        let Some(task_clone) = self.scheduled_tasks.iter().find(|t| t.id == task_id).cloned() else {
+            return Task::none();
+        };
+        let target_proj_id = if self.projects.iter().any(|p| p.id == task_clone.project_id) {
+            task_clone.project_id
+        } else {
+            self.active_project_id
+        };
+        if target_proj_id == 0 {
+            return Task::none();
+        }
+        self.active_project_id = target_proj_id;
+        let conv_id = self.alloc_id();
+        let conv = Conversation {
+            id: conv_id,
+            project_id: target_proj_id,
+            agy_conversation_id: None,
+            worktree_path: None,
+            worktree_branch: None,
+            title: format!("[Cron] {}", task_clone.name),
+            created: now,
+            messages: Vec::new(),
+            artifacts: Vec::new(),
+            active_artifact: None,
+        };
+        self.conversations.insert(0, conv);
+        self.active_conversation_id = conv_id;
+
+        if let Some(slot) = self.scheduled_tasks.iter_mut().find(|t| t.id == task_id) {
+            slot.last_run = Some(now.format("%d/%m %H:%M").to_string());
+            slot.last_triggered_minute = Some(minute_key(now));
+            slot.last_status = Some("Disparado".into());
+            slot.last_conversation_id = Some(conv_id);
+        }
+        self.persist_state();
+
+        self.page = Page::Conversation;
+        self.composer_input = task_clone.prompt;
+        self.handle_send_prompt()
+    }
+
     fn handle_send_prompt(&mut self) -> Task<Message> {
         if self.is_active_running() {
             return Task::none();
@@ -3770,6 +4783,15 @@ impl TucanoApp {
 fn handle_shortcut(key: Key, modifiers: Modifiers) -> Option<Message> {
     match key {
         Key::Named(Named::Escape) => return Some(Message::PopupEscape),
+        Key::Named(Named::F12) if !modifiers.control() && !modifiers.alt() => {
+            return Some(Message::LspRequestDefinition);
+        }
+        Key::Named(Named::F2) if !modifiers.control() && !modifiers.alt() => {
+            return Some(Message::LspOpenRename);
+        }
+        Key::Named(Named::Space) if modifiers.control() && !modifiers.alt() => {
+            return Some(Message::LspRequestCompletion);
+        }
         Key::Named(Named::ArrowUp) if !modifiers.control() && !modifiers.alt() => {
             return Some(Message::PopupUp);
         }
@@ -3787,6 +4809,7 @@ fn handle_shortcut(key: Key, modifiers: Modifiers) -> Option<Message> {
                 ("s", false) => Some(Message::SaveActiveEditorTab),
                 ("p", false) => Some(Message::ToggleQuickOpen),
                 ("f", true) => Some(Message::ToggleTextSearch),
+                ("k", false) => Some(Message::LspRequestHover),
                 ("n", false) => Some(Message::NewConversation),
                 ("b", false) => Some(Message::ToggleSidebar),
                 ("v", true) => Some(Message::PasteImageFromClipboard),
@@ -3803,6 +4826,60 @@ fn read_file_bounded(path: &Path, max_bytes: usize) -> std::io::Result<(Vec<u8>,
     let mut buf = Vec::with_capacity(max_bytes.min(total_len as usize));
     file.take(max_bytes as u64).read_to_end(&mut buf)?;
     Ok((buf, total_len))
+}
+
+async fn load_git_history(cwd: PathBuf) -> Vec<GitCommitSummary> {
+    let mut cmd = tokio::process::Command::new("git");
+    cmd.args(["log", "-n", "15", "--pretty=format:%h|%s|%ar"])
+        .current_dir(&cwd);
+    #[cfg(target_os = "windows")]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let Ok(out) = cmd.output().await else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.splitn(3, '|');
+            let hash = parts.next()?.trim().to_string();
+            let subject = parts.next()?.trim().to_string();
+            let relative_date = parts.next().unwrap_or("").trim().to_string();
+            if hash.is_empty() {
+                None
+            } else {
+                Some(GitCommitSummary {
+                    hash,
+                    subject,
+                    relative_date,
+                })
+            }
+        })
+        .collect()
+}
+
+async fn load_git_commit_diff(cwd: PathBuf, hash: String) -> Result<String, String> {
+    let mut cmd = tokio::process::Command::new("git");
+    cmd.args(["show", "--stat", "--patch", "--no-color", &hash])
+        .current_dir(&cwd);
+    #[cfg(target_os = "windows")]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let out = cmd
+        .output()
+        .await
+        .map_err(|e| format!("Falha ao executar git show: {}", e))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 fn load_or_backup_state(state_path: &Path) -> Option<PersistedState> {
@@ -4550,6 +5627,7 @@ mod tests {
             selected_effort: Some("High".into()),
             lsp_enabled: true,
             mcp_servers: Vec::new(),
+            scheduled_tasks: Vec::new(),
             projects: vec![PersistedProject {
                 id: 7,
                 name: "Offline".into(),
@@ -4898,6 +5976,128 @@ mod tests {
         // Delete server
         let _ = app.update(Message::DeleteMcpServer(srv_id));
         assert!(app.mcp_servers.is_empty());
+    }
+
+    #[test]
+    fn control_bridge_handles_live_status_navigation_and_prompt() {
+        let td = TestDir::new("control_bridge");
+        let mut app = test_app(&td.path);
+        let (acp_tx, _acp_rx) = mpsc::unbounded_channel();
+        app.acp_tx = Some(acp_tx);
+        app.acp_connected = true;
+
+        // 1. status
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let req = crate::control::ControlRequest {
+            method: "status".into(),
+            params: serde_json::json!({}),
+            reply_tx: tx,
+        };
+        let _ = app.update(Message::Control(crate::control::ControlEvent::Request(
+            std::sync::Arc::new(std::sync::Mutex::new(Some(req))),
+        )));
+        let status = rx.try_recv().expect("status reply").expect("status ok");
+        assert_eq!(status["acp_connected"], serde_json::Value::Bool(true));
+
+        // 2. navigate to settings + editor tab
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let req = crate::control::ControlRequest {
+            method: "navigate".into(),
+            params: serde_json::json!({ "page": "settings", "panel_tab": "editor" }),
+            reply_tx: tx,
+        };
+        let _ = app.update(Message::Control(crate::control::ControlEvent::Request(
+            std::sync::Arc::new(std::sync::Mutex::new(Some(req))),
+        )));
+        let nav = rx.try_recv().expect("nav reply").expect("nav ok");
+        assert_eq!(nav["page"], "Settings");
+        assert_eq!(nav["panel_tab"], "Editor");
+
+        // 3. send_prompt switches back to Conversation and appends user message
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let req = crate::control::ControlRequest {
+            method: "send_prompt".into(),
+            params: serde_json::json!({ "prompt": "Olá Tucano via MCP" }),
+            reply_tx: tx,
+        };
+        let _ = app.update(Message::Control(crate::control::ControlEvent::Request(
+            std::sync::Arc::new(std::sync::Mutex::new(Some(req))),
+        )));
+        let sent = rx.try_recv().expect("send reply").expect("send ok");
+        assert_eq!(sent["sent"], serde_json::Value::Bool(true));
+        assert_eq!(app.page, Page::Conversation);
+        assert!(app
+            .active_conversation()
+            .unwrap()
+            .messages
+            .iter()
+            .any(|m| m.text == "Olá Tucano via MCP"));
+    }
+
+    #[test]
+    fn terminal_multi_tab_lifecycle() {
+        let td = TestDir::new("term_tabs");
+        let mut app = test_app(&td.path);
+        let (pty_tx, mut pty_rx) = mpsc::unbounded_channel();
+        app.pty_tx = Some(pty_tx);
+
+        let _ = app.update(Message::NewTerminalTab);
+        assert_eq!(app.terminal_tabs_for_active_cwd().len(), 2);
+        let tab1_id = app.terminal_tabs[0].id;
+        let tab2_id = app.terminal_tabs[1].id;
+        assert_ne!(app.terminal_tabs[0].pty_key, app.terminal_tabs[1].pty_key);
+
+        let _ = app.update(Message::SelectTerminalTab(tab1_id));
+        assert_eq!(app.active_pty_key(), app.terminal_tabs[0].pty_key);
+
+        let _ = app.update(Message::CloseTerminalTab(tab2_id));
+        assert_eq!(app.terminal_tabs_for_active_cwd().len(), 1);
+        let mut saw_close = false;
+        while let Ok(cmd) = pty_rx.try_recv() {
+            if matches!(cmd, PtyCommand::Close { .. }) {
+                saw_close = true;
+            }
+        }
+        assert!(saw_close);
+    }
+
+    #[test]
+    fn browser_preview_attaches_png_to_chat() {
+        let td = TestDir::new("browser_preview");
+        let mut app = test_app(&td.path);
+        let fake_png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        let _ = app.update(Message::BrowserPreviewLoaded(Ok(
+            crate::browser::BrowserCapture {
+                url: "http://localhost:3000".into(),
+                png_bytes: fake_png.clone(),
+            },
+        )));
+        assert_eq!(app.browser_history.first().map(String::as_str), Some("http://localhost:3000"));
+        let _ = app.update(Message::AttachBrowserPreviewToChat);
+        assert_eq!(app.composer_images.len(), 1);
+        assert_eq!(app.composer_images[0].bytes, fake_png);
+    }
+
+    #[test]
+    fn customization_creates_skill_and_applies_in_chat() {
+        let td = TestDir::new("custom_skill");
+        let mut app = test_app(&td.path);
+        if let Some(p) = app.projects.first_mut() {
+            p.path = td.path.clone();
+        }
+        app.current_dir = td.path.clone();
+        let _ = app.update(Message::ToggleSkillForm);
+        let _ = app.update(Message::SkillNameChanged("Minha Skill".into()));
+        let _ = app.update(Message::SkillDescChanged("Descrição teste".into()));
+        let _ = app.update(Message::CreateSkillFile);
+
+        let skill_path = td.path.join(".agents").join("skills").join("minha-skill").join("SKILL.md");
+        assert!(skill_path.is_file());
+        assert!(app.editor_tabs.iter().any(|t| t.path == skill_path));
+
+        let _ = app.update(Message::UseCustomizationInChat(".agents/skills/minha-skill/SKILL.md".into()));
+        assert_eq!(app.page, Page::Conversation);
+        assert!(app.composer_input.contains("minha-skill/SKILL.md"));
     }
 }
 

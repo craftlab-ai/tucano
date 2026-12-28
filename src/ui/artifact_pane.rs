@@ -192,9 +192,83 @@ fn review_view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
             .on_press(Message::SendDiffCommentsToAgent),
         );
     }
-    header_row = header_row.push(refresh);
+    header_row = header_row
+        .push(
+            button(text(if app.git_history_open { "Fechar histórico" } else { "Histórico" }).size(11.5))
+                .padding([4, 9])
+                .style(secondary_btn(p))
+                .on_press(Message::ToggleGitHistory),
+        )
+        .push(refresh);
 
     let mut top_col = column![container(header_row).padding([10, 12])].spacing(0);
+
+    if app.git_history_open {
+        let mut hist_col = column![
+            text("Histórico recente (git log)").size(11.5).font(MEDIUM).color(p.badge_text),
+        ]
+        .spacing(4);
+
+        if app.git_history.is_empty() {
+            hist_col = hist_col.push(
+                text("Nenhum commit encontrado neste repositório.").size(11).color(p.muted),
+            );
+        } else {
+            for c in &app.git_history {
+                let is_sel = app.git_commit_diff.as_ref().is_some_and(|(h, _)| h == &c.hash);
+                hist_col = hist_col.push(
+                    button(
+                        row![
+                            text(&c.hash).size(10.5).font(MONO).color(p.accent),
+                            text(&c.subject).size(11).color(p.text).width(Length::Fill),
+                            text(&c.relative_date).size(10).color(p.muted),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    )
+                    .width(Length::Fill)
+                    .padding([4, 6])
+                    .style(tab_btn(p, is_sel))
+                    .on_press(Message::InspectGitCommit(c.hash.clone())),
+                );
+            }
+        }
+
+        if let Some((hash, diff_text)) = &app.git_commit_diff {
+            let preview: String = diff_text.chars().take(6000).collect();
+            hist_col = hist_col.push(
+                container(
+                    column![
+                        row![
+                            text(format!("Diff do commit {}", hash)).size(11).font(SEMIBOLD).color(p.text),
+                            horizontal_space(),
+                            button(text("Fechar diff").size(10.5))
+                                .padding([2, 7])
+                                .style(secondary_btn(p))
+                                .on_press(Message::CloseGitCommitDiff),
+                        ]
+                        .align_y(Alignment::Center),
+                        scrollable(text(preview).size(10.5).font(MONO).color(p.text_2))
+                            .height(Length::Fixed(220.0))
+                            .style(thin_scroll(p)),
+                    ]
+                    .spacing(6),
+                )
+                .padding(8)
+                .width(Length::Fill)
+                .style(boxed(p.bg, p.border, 8.0)),
+            );
+        }
+
+        top_col = top_col
+            .push(rule::Rule::horizontal(1).style(hairline(p)))
+            .push(
+                container(scrollable(hist_col).height(Length::Shrink).style(thin_scroll(p)))
+                    .padding([8, 12])
+                    .width(Length::Fill)
+                    .style(fill(p.surface)),
+            );
+    }
 
     if matches!(app.review, Review::Changes(_)) {
         let commit_bar = container(
@@ -519,26 +593,73 @@ fn ansi_to_color(c: crate::pty::AnsiColor, p: Palette) -> iced::Color {
 fn terminal_view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
     let cwd = app.active_cwd().display().to_string();
     let pty_key = app.active_pty_key();
+    let tabs = app.terminal_tabs_for_active_cwd();
+
+    let mut tab_row = row![].spacing(4).align_y(Alignment::Center);
+    if tabs.is_empty() {
+        tab_row = tab_row.push(
+            container(text("Terminal 1").size(10.5).font(MEDIUM).color(p.text))
+                .padding([3, 8])
+                .style(chip(p.surface, 5.0)),
+        );
+    } else {
+        for tab in &tabs {
+            let is_active = tab.pty_key == pty_key;
+            let mut item = row![
+                button(
+                    text(&tab.title)
+                        .size(10.5)
+                        .font(if is_active { MEDIUM } else { iced::Font::DEFAULT })
+                        .color(if is_active { p.text } else { p.text_2 }),
+                )
+                .padding([3, 8])
+                .style(tab_btn(p, is_active))
+                .on_press(Message::SelectTerminalTab(tab.id)),
+            ]
+            .spacing(1)
+            .align_y(Alignment::Center);
+
+            if tabs.len() > 1 {
+                item = item.push(
+                    button(icon(Icon::Close, 9.5, p.muted))
+                        .padding([3, 4])
+                        .style(icon_btn(p))
+                        .on_press(Message::CloseTerminalTab(tab.id)),
+                );
+            }
+            tab_row = tab_row.push(item);
+        }
+    }
+    tab_row = tab_row.push(
+        button(icon(Icon::Plus, 11.0, p.text))
+            .padding([3, 6])
+            .style(secondary_btn(p))
+            .on_press(Message::NewTerminalTab),
+    );
 
     let top = container(
-        row![
-            text(cwd).size(10.5).font(MONO).color(p.muted),
-            horizontal_space(),
-            button(text("Ctrl+C").size(10.5).font(MONO))
-                .padding([3, 7])
-                .style(secondary_btn(p))
-                .on_press(Message::PtySendCtrlC),
-            button(text("Reiniciar").size(10.5))
-                .padding([3, 7])
-                .style(secondary_btn(p))
-                .on_press(Message::PtyRestart),
-            button(text("Limpar").size(10.5))
-                .padding([3, 7])
-                .style(secondary_btn(p))
-                .on_press(Message::ClearTerminal),
+        column![
+            tab_row,
+            row![
+                text(cwd).size(10.5).font(MONO).color(p.muted),
+                horizontal_space(),
+                button(text("Ctrl+C").size(10.5).font(MONO))
+                    .padding([3, 7])
+                    .style(secondary_btn(p))
+                    .on_press(Message::PtySendCtrlC),
+                button(text("Reiniciar").size(10.5))
+                    .padding([3, 7])
+                    .style(secondary_btn(p))
+                    .on_press(Message::PtyRestart),
+                button(text("Limpar").size(10.5))
+                    .padding([3, 7])
+                    .style(secondary_btn(p))
+                    .on_press(Message::ClearTerminal),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
         ]
-        .spacing(5)
-        .align_y(Alignment::Center),
+        .spacing(6),
     )
     .padding([8, 10]);
 
@@ -612,34 +733,117 @@ fn terminal_view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
 }
 
 fn browser_view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
-    let url_bar = container(
-        row![
-            text_input("https://...", &app.browser_url)
-                .on_input(Message::BrowserUrlChanged)
-                .on_submit(Message::OpenExternalUrl)
-                .padding([5, 8])
-                .size(12.5)
-                .font(MONO)
-                .style(bare_input(p)),
-            button(text("Abrir").size(12))
-                .padding([5, 12])
-                .style(primary_btn(p))
-                .on_press(Message::OpenExternalUrl),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
-    )
-    .padding([6, 10])
-    .style(boxed(p.surface, p.border, 10.0));
+    let preview_label = if app.browser_loading {
+        "Capturando..."
+    } else {
+        "Preview"
+    };
 
-    container(
-        column![
-            url_bar,
+    let mut bar_row = row![
+        text_input("http://localhost:3000 ou https://...", &app.browser_url)
+            .on_input(Message::BrowserUrlChanged)
+            .on_submit(Message::CaptureBrowserPreview)
+            .padding([5, 8])
+            .size(12)
+            .font(MONO)
+            .style(bare_input(p)),
+        button(text(preview_label).size(11.5))
+            .padding([5, 10])
+            .style(primary_btn(p))
+            .on_press_maybe((!app.browser_loading).then_some(Message::CaptureBrowserPreview)),
+        button(text("Externo").size(11.5))
+            .padding([5, 9])
+            .style(secondary_btn(p))
+            .on_press(Message::OpenExternalUrl),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+
+    if app.browser_preview_png.is_some() {
+        bar_row = bar_row.push(
+            button(
+                row![
+                    icon(Icon::Image, 11.0, p.text),
+                    text("Enviar ao chat").size(11.5),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+            )
+            .padding([5, 9])
+            .style(secondary_btn(p))
+            .on_press(Message::AttachBrowserPreviewToChat),
+        );
+    }
+
+    let url_bar = container(bar_row)
+        .padding([6, 10])
+        .style(boxed(p.surface, p.border, 10.0));
+
+    let mut content_col = column![url_bar].spacing(10);
+
+    if !app.browser_history.is_empty() {
+        let mut hist_row = row![text("Recentes:").size(10.5).color(p.muted)]
+            .spacing(5)
+            .align_y(Alignment::Center);
+        for url in app.browser_history.iter().take(4) {
+            let short: String = url
+                .trim_start_matches("https://")
+                .trim_start_matches("http://")
+                .chars()
+                .take(22)
+                .collect();
+            hist_row = hist_row.push(
+                button(text(short).size(10.5).font(MONO).color(p.text_2))
+                    .padding([2, 7])
+                    .style(secondary_btn(p))
+                    .on_press(Message::SelectBrowserHistory(url.clone())),
+            );
+        }
+        content_col = content_col.push(hist_row);
+    }
+
+    if let Some(err) = &app.browser_error {
+        content_col = content_col.push(
+            container(text(err).size(11.5).color(p.minus))
+                .padding(10)
+                .width(Length::Fill)
+                .style(boxed(p.del_bg, p.border, 8.0)),
+        );
+    }
+
+    if let Some(handle) = &app.browser_preview_handle {
+        let cap_url = app.browser_preview_url.as_deref().unwrap_or(&app.browser_url);
+        let preview_card = container(
+            column![
+                text(format!("Preview 1280×800 — {}", cap_url))
+                    .size(10.5)
+                    .font(MONO)
+                    .color(p.muted),
+                scrollable(
+                    iced::widget::image(handle.clone())
+                        .width(Length::Fill)
+                        .content_fit(iced::ContentFit::Contain),
+                )
+                .height(Length::Fill)
+                .style(thin_scroll(p)),
+            ]
+            .spacing(6),
+        )
+        .padding(10)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(boxed(p.surface, p.border, 10.0));
+        content_col = content_col.push(preview_card);
+    } else {
+        content_col = content_col.push(
             container(
                 column![
-                    text("Navegador externo").size(14).font(MEDIUM).color(p.text),
-                    text("Esta versão 100% Rust em iced não embute um motor WebView. Clique em 'Abrir' para lançar a URL no navegador padrão do Windows.")
-                        .size(12.5)
+                    text("Preview visual integrado (Edge/Chrome headless)")
+                        .size(13.5)
+                        .font(MEDIUM)
+                        .color(p.text),
+                    text("Digite uma URL local (ex.: localhost:3000) ou externa e clique em 'Preview' para capturar a tela dentro do Tucano e enviar o print direto ao agente.")
+                        .size(12)
                         .color(p.muted),
                 ]
                 .spacing(6),
@@ -647,12 +851,13 @@ fn browser_view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
             .padding(14)
             .width(Length::Fill)
             .style(boxed(p.surface, p.border, 10.0)),
-        ]
-        .spacing(12)
-        .padding(14),
-    )
-    .height(Length::Fill)
-    .into()
+        );
+    }
+
+    container(content_col.padding(12))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
 }
 
 fn files_view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {

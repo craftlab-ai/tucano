@@ -1,6 +1,6 @@
 [package]
 name = "tucano"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2021"
 description = "Tucano — IDE agêntico 100% Rust com motor ACP oficial do Antigravity (agy)"
 
@@ -9,7 +9,7 @@ iced = { version = "0.13.1", features = ["tokio", "image", "svg", "advanced", "h
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 rfd = "0.15"
 chrono = "0.4"
-tokio = { version = "1", features = ["process", "io-util", "sync", "rt", "macros", "time"] }
+tokio = { version = "1", features = ["process", "io-util", "sync", "rt", "macros", "time", "net"] }
 serde_json = "1.0"
 base64 = "0.22"
 arboard = "3.4"

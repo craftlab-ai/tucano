@@ -5,10 +5,14 @@
 
 mod acp;
 mod agy;
+mod browser;
+mod control;
 mod lsp;
 mod mcp;
 mod model;
+mod providers;
 mod pty;
+mod scheduler;
 mod search;
 mod state;
 mod storage;
