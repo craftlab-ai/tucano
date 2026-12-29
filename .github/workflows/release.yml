@@ -33,8 +33,12 @@ jobs:
         id: hash
         shell: pwsh
         run: |
-          $sha = (Get-FileHash "target\release\tucano.exe" -Algorithm SHA256).Hash
-          "sha256=$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          $shaTucano = (Get-FileHash "target\release\tucano.exe" -Algorithm SHA256).Hash
+          $shaMcp = (Get-FileHash "target\release\tucano-mcp.exe" -Algorithm SHA256).Hash
+          "tucano_sha256=$shaTucano" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "tucano_mcp_sha256=$shaMcp" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "tucano.exe SHA-256: $shaTucano"
+          Write-Host "tucano-mcp.exe SHA-256: $shaMcp"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -42,8 +46,10 @@ jobs:
           name: "Tucano ${{ github.ref_name }}"
           generate_release_notes: true
           body: |
-            Binário otimizado para Windows x64 (`tucano.exe`).
+            Binários otimizados para Windows x64 (`tucano.exe` e `tucano-mcp.exe`).
 
-            **SHA-256:** `${{ steps.hash.outputs.sha256 }}`
+            - **`tucano.exe` SHA-256:** `${{ steps.hash.outputs.tucano_sha256 }}`
+            - **`tucano-mcp.exe` SHA-256:** `${{ steps.hash.outputs.tucano_mcp_sha256 }}`
           files: |
             target/release/tucano.exe
+            target/release/tucano-mcp.exe

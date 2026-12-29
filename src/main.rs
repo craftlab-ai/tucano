@@ -40,7 +40,13 @@ fn main() -> iced::Result {
     if args.get(1).map(String::as_str) == Some("--acp-run") {
         let prompt = args[2..].join(" ");
         let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-        let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+        let rt = match tokio::runtime::Runtime::new() {
+            Ok(rt) => rt,
+            Err(e) => {
+                eprintln!("ACP_RUN_ERR: falha ao iniciar runtime tokio: {}", e);
+                std::process::exit(1);
+            }
+        };
         let res = rt.block_on(acp::run_acp_oneshot_turn(
             cwd,
             prompt,

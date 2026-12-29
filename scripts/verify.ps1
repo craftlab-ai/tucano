@@ -17,7 +17,17 @@ if ($hits) {
 }
 
 Write-Host "[3/4] Executando cargo test..."
-$env:RUSTFLAGS = "-D warnings"
+# Usa CARGO_ENCODED_RUSTFLAGS para preservar target-feature=+crt-static de .cargo/config.toml
+# junto com -D warnings (evitando que RUSTFLAGS sobrescreva o CRT estatico no MSVC).
+Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue
+$sep = [char]0x1f
+$hostLine = rustc -vV | Select-String '^host:\s+(\S+)'
+$rustcHost = if ($hostLine) { $hostLine.Matches.Groups[1].Value } else { '' }
+if ($rustcHost -eq 'x86_64-pc-windows-msvc') {
+    $env:CARGO_ENCODED_RUSTFLAGS = (@('-C', 'target-feature=+crt-static', '-D', 'warnings') -join $sep)
+} else {
+    $env:CARGO_ENCODED_RUSTFLAGS = (@('-D', 'warnings') -join $sep)
+}
 $ErrorActionPreference = 'Continue'
 cargo test --quiet
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
