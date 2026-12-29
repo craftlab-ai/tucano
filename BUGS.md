@@ -185,6 +185,7 @@ No momento não há bugs abertos catalogados. Quando um novo problema for identi
 - **JSONL incremental (`<state_dir>/conversations/<id>.jsonl` com `storage_mode: "jsonl"`):** `src/storage.rs` mantém o `state.json` enxuto gravando o histórico de mensagens e `WorkLog` por conversa em JSONL incremental. Preservar sempre a migração automática do formato legado `v2` (mensagens inline) e `v0.6`.
 - **`DelayedReader` para testes determinísticos de `select!`:** ao testar corrida entre um `Cursor` em memória e um canal `mpsc` pré-populado dentro de `tokio::select!`, envolva o `Cursor` em um `AsyncRead` que devolve `Poll::Pending` uma vez (`wake_by_ref()`) para garantir ordem determinística sem `sleep` nem flakiness (padrão usado em `src/lsp.rs`).
 - **`debug.log`:** processos de navegador (ex.: `dns_config_service_win.cc`) podem gerar `debug.log` na raiz; mantê-lo listado no `.gitignore` para não sujar commits.
+- **Lock do OneDrive em `target/` no Windows (`LNK1104` / `os error 5`):** quando o repositório está sob OneDrive, a sincronização pode travar `.rlib` em `target/debug/build/`. Ao executar `scripts/verify.ps1` localmente sob lock do OneDrive, usar `$env:CARGO_TARGET_DIR = "$env:LOCALAPPDATA\Tucano-verify-target"` evita falhas de linker e acelera builds incrementais.
 
 ---
 

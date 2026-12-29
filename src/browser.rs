@@ -43,6 +43,102 @@ pub struct BrowserCapture {
     pub viewport: BrowserViewport,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PickedElement {
+    pub selector: String,
+    pub tag: String,
+    pub text_preview: String,
+    pub outer_html: String,
+    pub computed_styles: Vec<(String, String)>,
+    pub rect: (i32, i32, i32, i32),
+}
+
+/// Converte coordenadas normalizadas `[0.0, 1.0]` do clique sobre o preview para pixels do viewport.
+pub fn map_click_to_viewport(rel_x: f32, rel_y: f32, viewport: BrowserViewport) -> (u32, u32) {
+    let (w, h) = viewport.dimensions();
+    let nx = rel_x.clamp(0.0, 1.0);
+    let ny = rel_y.clamp(0.0, 1.0);
+    let x = ((nx * w as f32).round() as u32).min(w.saturating_sub(1));
+    let y = ((ny * h as f32).round() as u32).min(h.saturating_sub(1));
+    (x, y)
+}
+
+/// Faz parse do JSON retornado pelo script CDP de inspeção de elemento.
+pub fn parse_picked_element_json(raw: &str) -> Result<PickedElement, String> {
+    let val: Value =
+        serde_json::from_str(raw).map_err(|e| format!("JSON inválido na inspeção DOM: {}", e))?;
+    if let Some(err) = val.get("error").and_then(Value::as_str) {
+        return Err(err.to_string());
+    }
+    let selector = val
+        .get("selector")
+        .and_then(Value::as_str)
+        .unwrap_or("body")
+        .to_string();
+    let tag = val
+        .get("tag")
+        .and_then(Value::as_str)
+        .unwrap_or("element")
+        .to_string();
+    let text_preview = val
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let outer_html = val
+        .get("html")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let computed_styles = val
+        .get("styles")
+        .and_then(Value::as_object)
+        .map(|obj| {
+            obj.iter()
+                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                .collect()
+        })
+        .unwrap_or_default();
+    let r = val.get("rect");
+    let rect = (
+        r.and_then(|o| o.get("x")).and_then(Value::as_i64).unwrap_or(0) as i32,
+        r.and_then(|o| o.get("y")).and_then(Value::as_i64).unwrap_or(0) as i32,
+        r.and_then(|o| o.get("w")).and_then(Value::as_i64).unwrap_or(0) as i32,
+        r.and_then(|o| o.get("h")).and_then(Value::as_i64).unwrap_or(0) as i32,
+    );
+    Ok(PickedElement {
+        selector,
+        tag,
+        text_preview,
+        outer_html,
+        computed_styles,
+        rect,
+    })
+}
+
+/// Formata o contexto estruturado do elemento selecionado para envio ao agente (estilo Orca Design Mode).
+pub fn format_picked_element_prompt(url: &str, el: &PickedElement) -> String {
+    let mut out = format!(
+        "Elemento selecionado no Preview ({})\n- Seletor: `{}`\n- Tag: `<{}>` · Caixa: {}x{} em ({}, {})\n",
+        url, el.selector, el.tag, el.rect.2, el.rect.3, el.rect.0, el.rect.1
+    );
+    if !el.text_preview.trim().is_empty() {
+        out.push_str(&format!("- Texto: \"{}\"\n", el.text_preview.trim()));
+    }
+    if !el.computed_styles.is_empty() {
+        let styles: Vec<String> = el
+            .computed_styles
+            .iter()
+            .map(|(k, v)| format!("{}: {}", k, v))
+            .collect();
+        out.push_str(&format!("- Estilos: {}\n", styles.join("; ")));
+    }
+    if !el.outer_html.trim().is_empty() {
+        out.push_str(&format!("```html\n{}\n```\n", el.outer_html.trim()));
+    }
+    out
+}
+
 /// Extrai a última URL `http://localhost:PORT...` ou `http://127.0.0.1:PORT...` de um texto.
 pub fn extract_localhost_url(text: &str) -> Option<String> {
     let mut found = None;
@@ -528,9 +624,207 @@ pub async fn capture_page_preview(
     result
 }
 
+/// Inspeciona o elemento DOM na coordenada `(x, y)` via CDP, destaca sua caixa no preview e captura PNG.
+pub async fn inspect_element_at(
+    raw_url: String,
+    viewport: BrowserViewport,
+    x: u32,
+    y: u32,
+) -> Result<(BrowserCapture, PickedElement), String> {
+    let url = normalize_url(&raw_url)?;
+    let (vp_w, vp_h) = viewport.dimensions();
+    let bin = find_chromium_binary().ok_or_else(|| {
+        "Microsoft Edge ou Google Chrome não encontrado para inspecionar o preview.".to_string()
+    })?;
+    let port = pick_free_port().await?;
+    let user_data_dir = std::env::temp_dir().join(format!(
+        "tucano-cdp-inspect-{}-{}",
+        std::process::id(),
+        port
+    ));
+    let temp_dir_guard = TempDirGuard(user_data_dir.clone());
+
+    let mut cmd = tokio::process::Command::new(&bin);
+    cmd.args([
+        "--headless=new",
+        "--disable-gpu",
+        "--no-first-run",
+        "--no-default-browser-check",
+        &format!("--window-size={},{}", vp_w, vp_h),
+        &format!("--remote-debugging-port={}", port),
+        &format!("--user-data-dir={}", user_data_dir.display()),
+        "about:blank",
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
+    .kill_on_drop(true);
+    crate::process_host::apply_no_window(&mut cmd);
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Falha ao iniciar navegador CDP: {}", e))?;
+    let _job = child.id().and_then(crate::process_host::attach_child_pid);
+
+    let mut ws_path = None;
+    for _ in 0..30 {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        if let Ok(body) = http_get_localhost(port, "/json").await {
+            if let Ok(Value::Array(targets)) = serde_json::from_str::<Value>(&body) {
+                if let Some(ws_url) = targets.iter().find_map(|t| {
+                    if t.get("type").and_then(Value::as_str) == Some("page") {
+                        t.get("webSocketDebuggerUrl").and_then(Value::as_str)
+                    } else {
+                        None
+                    }
+                }) {
+                    if let Some(idx) = ws_url.find("/devtools/") {
+                        ws_path = Some(ws_url[idx..].to_string());
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    let result = async {
+        let ws_path =
+            ws_path.ok_or_else(|| "Tempo esgotado aguardando porta CDP.".to_string())?;
+        let mut ws = connect_cdp_ws(port, &ws_path).await?;
+        let _ = cdp_call(&mut ws, 1, "Page.enable", json!({})).await;
+        let _ = cdp_call(&mut ws, 2, "Runtime.enable", json!({})).await;
+        let _ = cdp_call(
+            &mut ws,
+            3,
+            "Emulation.setDeviceMetricsOverride",
+            json!({
+                "width": vp_w,
+                "height": vp_h,
+                "deviceScaleFactor": 1,
+                "mobile": viewport == BrowserViewport::Mobile,
+            }),
+        )
+        .await;
+        cdp_call(&mut ws, 4, "Page.navigate", json!({ "url": url })).await?;
+        wait_for_load_event(&mut ws, Duration::from_secs(3)).await;
+
+        let js = format!(
+            r#"(() => {{
+  const el = document.elementFromPoint({x}, {y});
+  if (!el) return JSON.stringify({{ error: "Nenhum elemento encontrado neste ponto." }});
+  const sel = (node) => {{
+    if (node.id) return '#' + node.id;
+    const parts = [];
+    let cur = node;
+    while (cur && cur.nodeType === 1 && parts.length < 4) {{
+      let p = cur.tagName.toLowerCase();
+      if (cur.id) {{ parts.unshift('#' + cur.id); break; }}
+      const cls = Array.from(cur.classList || []).slice(0, 2).join('.');
+      if (cls) p += '.' + cls;
+      parts.unshift(p);
+      cur = cur.parentElement;
+    }}
+    return parts.join(' > ');
+  }};
+  const cs = getComputedStyle(el);
+  const props = ['display','position','color','background-color','font-size','font-weight','padding','margin','gap','border-radius'];
+  const styles = {{}};
+  for (const k of props) {{
+    const v = cs.getPropertyValue(k);
+    if (v && v !== 'none' && v !== 'normal' && v !== '0px' && v !== 'rgba(0, 0, 0, 0)') styles[k] = v;
+  }}
+  const r = el.getBoundingClientRect();
+  const box = document.createElement('div');
+  box.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483647;border:2px solid #E86A1E;background:rgba(232,106,30,0.14);box-sizing:border-box;';
+  box.style.left = Math.max(0, r.left) + 'px';
+  box.style.top = Math.max(0, r.top) + 'px';
+  box.style.width = Math.max(4, r.width) + 'px';
+  box.style.height = Math.max(4, r.height) + 'px';
+  document.documentElement.appendChild(box);
+  const text = (el.innerText || el.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 140);
+  const html = (el.outerHTML || '').slice(0, 600);
+  return JSON.stringify({{
+    selector: sel(el),
+    tag: el.tagName.toLowerCase(),
+    text,
+    html,
+    styles,
+    rect: {{ x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) }}
+  }});
+}})()"#
+        );
+
+        let eval = cdp_call(
+            &mut ws,
+            5,
+            "Runtime.evaluate",
+            json!({ "expression": js, "returnByValue": true }),
+        )
+        .await?;
+        let raw_json = eval
+            .get("result")
+            .and_then(|r| r.get("value"))
+            .and_then(Value::as_str)
+            .ok_or_else(|| "Resposta vazia da inspeção DOM CDP.".to_string())?;
+        let picked = parse_picked_element_json(raw_json)?;
+
+        let shot = cdp_call(
+            &mut ws,
+            6,
+            "Page.captureScreenshot",
+            json!({ "format": "png" }),
+        )
+        .await?;
+        let b64 = shot
+            .get("data")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "Screenshot CDP sem campo 'data'.".to_string())?;
+        let png_bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .map_err(|e| format!("Falha ao decodificar PNG CDP: {}", e))?;
+
+        Ok((
+            BrowserCapture {
+                url: url.clone(),
+                png_bytes,
+                viewport,
+            },
+            picked,
+        ))
+    }
+    .await;
+
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+    drop(_job);
+    drop(temp_dir_guard);
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn maps_click_coordinates_and_formats_picked_element() {
+        assert_eq!(
+            map_click_to_viewport(0.5, 0.25, BrowserViewport::Desktop),
+            (640, 200)
+        );
+        assert_eq!(
+            map_click_to_viewport(1.2, -0.1, BrowserViewport::Mobile),
+            (389, 0)
+        );
+
+        let raw = r##"{"selector":"#submit-btn","tag":"button","text":"Enviar","html":"<button id=\"submit-btn\">Enviar</button>","styles":{"color":"rgb(255, 255, 255)","padding":"8px 16px"},"rect":{"x":100,"y":220,"w":120,"h":36}}"##;
+        let el = parse_picked_element_json(raw).expect("parse picked");
+        assert_eq!(el.selector, "#submit-btn");
+        assert_eq!(el.rect, (100, 220, 120, 36));
+        let prompt = format_picked_element_prompt("http://localhost:3000", &el);
+        assert!(prompt.contains("#submit-btn"));
+        assert!(prompt.contains("120x36"));
+        assert!(prompt.contains("```html"));
+    }
 
     #[test]
     fn normalizes_urls_and_rejects_empty() {

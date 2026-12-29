@@ -26,7 +26,29 @@ pub fn center_header<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message>
                     .style(icon_btn(p))
                     .on_press(Message::ToggleSidebar),
             )
-            .push(nav_button(Icon::PanelLeft, true, Message::ToggleSidebar, p))
+            .push(nav_button(Icon::PanelLeft, true, Message::ToggleSidebar, p));
+
+        let attention = app.attention_count();
+        if attention > 0 {
+            left = left.push(
+                button(
+                    container(
+                        text(format!("! {}", attention))
+                            .size(10.5)
+                            .font(MEDIUM)
+                            .color(p.on_accent)
+                            .wrapping(text::Wrapping::None),
+                    )
+                    .padding([2, 6])
+                    .style(chip(p.accent, 999.0)),
+                )
+                .padding(0)
+                .style(icon_btn(p))
+                .on_press(Message::JumpToNextAttention),
+            );
+        }
+
+        left = left
             .push(nav_button(Icon::ArrowLeft, app.can_nav_back(), Message::NavBack, p))
             .push(nav_button(
                 Icon::ArrowRight,

@@ -3023,3 +3023,135 @@ fn window_and_panel_resize_send_pty_resize() {
         other => panic!("esperava PtyCommand::Resize após PanelResizeEnd, recebeu {:?}", other),
     }
 }
+
+#[test]
+fn triage_prioritizes_permission_then_question_then_running_and_jumps() {
+    let td = TestDir::new("triage_priority");
+    let mut app = test_app(&td.path);
+    let proj_id = app.active_project_id;
+    let c1 = app.active_conversation_id;
+    let c2 = app.create_new_conversation(proj_id);
+    let c3 = app.create_new_conversation(proj_id);
+
+    app.runtimes.entry(c1).or_default().running = true;
+    if let Some(conv) = app.conversations.iter_mut().find(|c| c.id == c1) {
+        conv.messages.push(ChatMessage {
+            id: 501,
+            role: Role::Agent,
+            mode: Mode::Auto,
+            text: String::new(),
+            attachments: Vec::new(),
+            work: Some(WorkLog {
+                seconds: 1.0,
+                steps: vec![WorkStep {
+                    verb: "Editou".into(),
+                    badge: Some("RS".into()),
+                    target: "src/ui/sidebar.rs".into(),
+                    detail: String::new(),
+                }],
+                tool_ids: Vec::new(),
+                thought: String::new(),
+                expanded: false,
+                tokens: None,
+            }),
+            artifact_id: None,
+            created: Local::now(),
+            streaming: true,
+        });
+    }
+
+    app.runtimes.entry(c2).or_default().pending_questions = Some(PendingQuestions::new(
+        "tc-1".into(),
+        "sess-2".into(),
+        Some(600),
+        vec![crate::acp::AgentQuestion {
+            question: "Qual porta usar?".into(),
+            options: vec!["(Recommended) 3000".into()],
+            is_multi_select: false,
+        }],
+    ));
+
+    app.runtimes.entry(c3).or_default().pending_permission = Some(crate::acp::PendingPermission {
+        rpc_id: 99,
+        session_id: "sess-3".into(),
+        title: "Rodar cargo test".into(),
+        is_question: false,
+        warning: None,
+        options: Vec::new(),
+    });
+
+    let triage = app.triage_items();
+    assert_eq!(triage.len(), 3);
+    assert_eq!(triage[0].conv_id, c3);
+    assert_eq!(triage[0].kind, TriageKind::Permission);
+    assert_eq!(triage[1].conv_id, c2);
+    assert_eq!(triage[1].kind, TriageKind::Question);
+    assert_eq!(triage[2].conv_id, c1);
+    assert_eq!(triage[2].kind, TriageKind::Running);
+    assert_eq!(
+        triage[2].checkpoint.as_deref(),
+        Some("Editou src/ui/sidebar.rs")
+    );
+    assert_eq!(app.attention_count(), 2);
+
+    app.active_conversation_id = c1;
+    let _ = app.update(Message::JumpToNextAttention);
+    assert_eq!(app.active_conversation_id, c3);
+    let _ = app.update(Message::JumpToNextAttention);
+    assert_eq!(app.active_conversation_id, c2);
+    let _ = app.update(Message::JumpToNextAttention);
+    assert_eq!(app.active_conversation_id, c3);
+}
+
+#[test]
+fn external_worktrees_are_filtered_and_imported_without_duplication() {
+    let td = TestDir::new("external_wt_import");
+    let mut app = test_app(&td.path);
+    let proj_id = app.active_project_id;
+    let ext_path = td.path.join("wt-externo");
+    std::fs::create_dir_all(&ext_path).expect("create ext wt");
+    let wt = ExternalWorktree {
+        path: ext_path.clone(),
+        branch: Some("feat/orca-triage".into()),
+    };
+
+    let _ = app.update(Message::ExternalWorktreesLoaded(proj_id, vec![wt.clone()]));
+    assert_eq!(app.untracked_external_worktrees(proj_id).len(), 1);
+
+    let _ = app.update(Message::ImportExternalWorktree(proj_id, wt.clone()));
+    assert_eq!(app.untracked_external_worktrees(proj_id).len(), 0);
+    let active = app.active_conversation().expect("imported conv");
+    assert_eq!(active.worktree_path.as_deref(), Some(ext_path.as_path()));
+    assert_eq!(active.worktree_branch.as_deref(), Some("feat/orca-triage"));
+
+    let count_before = app.conversations.len();
+    let _ = app.update(Message::ImportExternalWorktree(proj_id, wt));
+    assert_eq!(app.conversations.len(), count_before);
+}
+
+#[test]
+fn keyboard_first_shortcuts_and_cycle_effort_work() {
+    let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
+    let alt_shift = Modifiers::ALT | Modifiers::SHIFT;
+
+    assert!(matches!(
+        handle_shortcut_base(Key::Character("a".into()), ctrl_shift),
+        Some(Message::JumpToNextAttention)
+    ));
+    assert!(matches!(
+        handle_shortcut_base(Key::Character("m".into()), alt_shift),
+        Some(Message::ToggleMode)
+    ));
+    assert!(matches!(
+        handle_shortcut_base(Key::Character("e".into()), alt_shift),
+        Some(Message::CycleEffort)
+    ));
+
+    let td = TestDir::new("cycle_effort_and_mode");
+    let mut app = test_app(&td.path);
+    app.agy_selected_effort = "Low".into();
+    let _ = app.update(Message::CycleEffort);
+    assert_eq!(app.agy_selected_effort, "Medium");
+    let _ = app.update(Message::CycleEffort);
+    assert_eq!(app.agy_selected_effort, "High");
+}

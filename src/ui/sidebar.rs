@@ -5,7 +5,9 @@ use iced::widget::{
 use iced::{Alignment, Color, Element, Font, Length, Padding};
 
 use crate::model::{format_relative_time, Page};
-use crate::state::{sidebar_rename_input_id, sidebar_search_input_id, Message, TucanoApp};
+use crate::state::{
+    sidebar_rename_input_id, sidebar_search_input_id, Message, TriageKind, TucanoApp,
+};
 use crate::theme::{
     bare_input, boxed, chip, fill, icon_btn, row_btn, thin_scroll, Palette, MEDIUM, SEMIBOLD,
 };
@@ -180,6 +182,67 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         tree = tree.push(proj_row);
 
         if show_convs {
+            let external_wts = app.untracked_external_worktrees(proj.id);
+            if !external_wts.is_empty() && !filtering {
+                let mut ext_col = column![
+                    row![
+                        icon(Icon::GitBranch, 10.5, p.plan_text),
+                        text(format!("Worktrees externos ({})", external_wts.len()))
+                            .size(10.5)
+                            .font(MEDIUM)
+                            .color(p.plan_text),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center),
+                ]
+                .spacing(4);
+
+                for wt in external_wts.into_iter().take(4) {
+                    let wt_label = wt.branch.as_deref().unwrap_or_else(|| {
+                        wt.path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("worktree")
+                    });
+                    ext_col = ext_col.push(
+                        row![
+                            text(truncate(wt_label, 18))
+                                .size(10.5)
+                                .color(p.text_2)
+                                .wrapping(text::Wrapping::None),
+                            horizontal_space(),
+                            button(
+                                text("Importar")
+                                    .size(10.0)
+                                    .font(MEDIUM)
+                                    .color(p.accent)
+                                    .wrapping(text::Wrapping::None),
+                            )
+                            .padding([1, 6])
+                            .style(icon_btn(p))
+                            .on_press(Message::ImportExternalWorktree(proj.id, wt.clone())),
+                        ]
+                        .spacing(4)
+                        .align_y(Alignment::Center),
+                    );
+                }
+
+                tree = tree.push(
+                    container(
+                        container(ext_col)
+                            .padding([6, 8])
+                            .width(Length::Fill)
+                            .style(boxed(p.surface, p.border, 8.0)),
+                    )
+                    .padding(Padding {
+                        top: 2.0,
+                        right: 0.0,
+                        bottom: 2.0,
+                        left: 12.0,
+                    }),
+                );
+            }
+
             for conv in convs {
                 let active =
                     app.page == Page::Conversation && conv.id == app.active_conversation_id;
@@ -444,7 +507,119 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         tree = tree.push(empty);
     }
 
-    let scroll_tree = scrollable(column![projects_hdr, tree].spacing(4).padding([0, 6]))
+    let triage = app.triage_items();
+    let mut tree_content = column![].spacing(4).padding([0, 6]);
+    if !triage.is_empty() {
+        let attention_n = triage
+            .iter()
+            .filter(|i| matches!(i.kind, TriageKind::Permission | TriageKind::Question))
+            .count();
+        let hdr_label = if attention_n > 0 {
+            format!("Atenção & Ativos ({})", triage.len())
+        } else {
+            format!("Ativos ({})", triage.len())
+        };
+
+        let mut triage_col = column![
+            row![
+                icon(
+                    if attention_n > 0 {
+                        Icon::AlertTriangle
+                    } else {
+                        Icon::Sparkle
+                    },
+                    11.5,
+                    p.accent
+                ),
+                text(hdr_label).size(11.0).font(SEMIBOLD).color(p.text),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(4);
+
+        for item in triage.into_iter().take(6) {
+            let active =
+                app.page == Page::Conversation && item.conv_id == app.active_conversation_id;
+            let (badge_txt, badge_bg, badge_fg) = match item.kind {
+                TriageKind::Permission => ("Permissão", p.accent, p.on_accent),
+                TriageKind::Question => ("Pergunta", p.plan_bg, p.plan_text),
+                TriageKind::Running => (
+                    "Ativo",
+                    Color {
+                        a: 0.16,
+                        ..p.accent
+                    },
+                    p.accent,
+                ),
+            };
+
+            let mut item_rows = column![
+                row![
+                    text(truncate(&item.title, 18))
+                        .size(11.5)
+                        .font(MEDIUM)
+                        .color(p.text)
+                        .wrapping(text::Wrapping::None),
+                    horizontal_space(),
+                    container(
+                        text(badge_txt)
+                            .size(9.5)
+                            .font(MEDIUM)
+                            .color(badge_fg)
+                            .wrapping(text::Wrapping::None),
+                    )
+                    .padding([1, 5])
+                    .style(chip(badge_bg, 999.0)),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+            ]
+            .spacing(2);
+
+            let meta_line = if let Some(cp) = &item.checkpoint {
+                format!("{} · {}", truncate(&item.project_name, 10), truncate(cp, 22))
+            } else if let Some(br) = &item.branch {
+                let short_br = br.strip_prefix("tucano/").unwrap_or(br);
+                format!(
+                    "{} · {}",
+                    truncate(&item.project_name, 10),
+                    truncate(short_br, 16)
+                )
+            } else {
+                truncate(&item.project_name, 26)
+            };
+            item_rows = item_rows.push(
+                text(meta_line)
+                    .size(10.0)
+                    .color(p.muted)
+                    .wrapping(text::Wrapping::None),
+            );
+
+            triage_col = triage_col.push(
+                button(item_rows)
+                    .width(Length::Fill)
+                    .padding([5, 7])
+                    .style(row_btn(p, active))
+                    .on_press(Message::SelectConversation(item.conv_id)),
+            );
+        }
+
+        tree_content = tree_content.push(
+            container(triage_col)
+                .width(Length::Fill)
+                .padding([7, 8])
+                .style(boxed(
+                    p.surface,
+                    if attention_n > 0 { p.accent } else { p.border },
+                    9.0,
+                )),
+        );
+    }
+
+    tree_content = tree_content.push(projects_hdr).push(tree);
+
+    let scroll_tree = scrollable(tree_content)
         .height(Length::Fill)
         .style(thin_scroll(p));
 

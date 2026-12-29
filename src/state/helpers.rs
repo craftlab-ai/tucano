@@ -69,6 +69,16 @@ fn handle_shortcut_inner(
                 ("n", false) => Some(Message::NewConversation),
                 ("b", false) => Some(Message::ToggleSidebar),
                 ("v", true) => Some(Message::PasteImageFromClipboard),
+                ("a", true) => Some(Message::JumpToNextAttention),
+                _ => None,
+            };
+        }
+    }
+    if modifiers.alt() && modifiers.shift() && !modifiers.control() {
+        if let Key::Character(c) = key {
+            return match c.to_ascii_lowercase().as_str() {
+                "m" => Some(Message::ToggleMode),
+                "e" => Some(Message::CycleEffort),
                 _ => None,
             };
         }
@@ -831,6 +841,35 @@ pub(super) fn run_git_action_task(
         },
         move |res| Message::GitActionFinished(conv_id, res),
     )
+}
+
+pub(super) async fn create_github_pr(dir: PathBuf) -> Result<String, String> {
+    let mut cmd = tokio::process::Command::new("gh");
+    cmd.args(["pr", "create", "--fill"])
+        .current_dir(&dir)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    match cmd.output().await {
+        Ok(out) if out.status.success() => {
+            let url = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            Ok(if url.is_empty() {
+                "Pull Request criado.".into()
+            } else {
+                url
+            })
+        }
+        Ok(out) => {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            Err(if !err.is_empty() { err } else { stdout })
+        }
+        Err(e) => Err(format!(
+            "CLI oficial 'gh' não disponível no PATH ({}). Instale GitHub CLI para criar PRs.",
+            e
+        )),
+    }
 }
 
 pub(super) fn load_git_review_task(conv_id: usize, dir: PathBuf) -> Task<Message> {

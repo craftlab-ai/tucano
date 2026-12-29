@@ -23,6 +23,13 @@ pub struct WorktreeInfo {
     pub path: PathBuf,
     pub branch: String,
     pub base_branch: String,
+    pub bootstrap: crate::workspace_config::WorktreeBootstrapReport,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalWorktree {
+    pub path: PathBuf,
+    pub branch: Option<String>,
 }
 
 /// Converts a free-form task name into a safe Git branch/folder slug.
@@ -99,8 +106,7 @@ fn next_worktree_slug(task_name: &str) -> String {
     format!("{}-{}-{}", sanitize_slug(task_name), stamp, seq)
 }
 
-#[allow(dead_code)]
-fn normalize_path_key(path: &Path) -> String {
+pub fn normalize_path_key(path: &Path) -> String {
     let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     #[cfg(target_os = "windows")]
     {
@@ -331,6 +337,22 @@ async fn run_git(cwd: &Path, args: &[&str]) -> Result<std::process::Output, Stri
         .map_err(|e| format!("Falha ao executar git {}: {}", args.join(" "), e))
 }
 
+/// Lists non-main Git worktrees attached to `repo_path`.
+pub async fn list_external_worktrees(repo_path: PathBuf) -> Result<Vec<ExternalWorktree>, String> {
+    let out = run_git(&repo_path, &["worktree", "list", "--porcelain"]).await?;
+    if !out.status.success() {
+        return Ok(Vec::new());
+    }
+    let raw = String::from_utf8_lossy(&out.stdout);
+    let main_key = normalize_path_key(&repo_path);
+    let items = parse_worktree_list_porcelain(&raw)
+        .into_iter()
+        .filter(|(p, _)| normalize_path_key(p) != main_key)
+        .map(|(path, branch)| ExternalWorktree { path, branch })
+        .collect();
+    Ok(items)
+}
+
 pub async fn current_branch(repo_path: PathBuf) -> Result<String, String> {
     let out = run_git(&repo_path, &["rev-parse", "--abbrev-ref", "HEAD"]).await?;
     if !out.status.success() {
@@ -370,15 +392,22 @@ pub async fn create_worktree(repo_path: PathBuf, task_name: String) -> Result<Wo
 
     let repo_for_hydrate = repo_path.clone();
     let dest_for_hydrate = dest.clone();
-    let _ = tokio::task::spawn_blocking(move || {
-        hydrate_worktree_files(&repo_for_hydrate, &dest_for_hydrate)
+    let bootstrap = tokio::task::spawn_blocking(move || {
+        let copied = hydrate_worktree_files(&repo_for_hydrate, &dest_for_hydrate);
+        crate::workspace_config::bootstrap_workspace_config(
+            &repo_for_hydrate,
+            &dest_for_hydrate,
+            copied,
+        )
     })
-    .await;
+    .await
+    .unwrap_or_default();
 
     Ok(WorktreeInfo {
         path: dest,
         branch,
         base_branch,
+        bootstrap,
     })
 }
 

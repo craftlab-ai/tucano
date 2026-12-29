@@ -10,11 +10,11 @@ pub use helpers::{filter_customizations, scan_page_assets};
 #[cfg(test)]
 use helpers::scan_customizations;
 use helpers::{
-    build_directory_context_summary, extract_lines_around, fetch_models_task, fetch_usage_task,
-    handle_panel_drag_event, handle_shortcut, handle_shortcut_base, load_git_commit_diff,
-    load_git_history, load_git_review_task, load_or_backup_state, move_cursor_to_line,
-    open_in_browser, parse_file_uri, parse_rfc3339_local, read_file_bounded, run_git_action_task,
-    run_git_diff_bounded, scan_page_assets_with_home,
+    build_directory_context_summary, create_github_pr, extract_lines_around, fetch_models_task,
+    fetch_usage_task, handle_panel_drag_event, handle_shortcut, handle_shortcut_base,
+    load_git_commit_diff, load_git_history, load_git_review_task, load_or_backup_state,
+    move_cursor_to_line, open_in_browser, parse_file_uri, parse_rfc3339_local, read_file_bounded,
+    run_git_action_task, run_git_diff_bounded, scan_page_assets_with_home,
 };
 
 use std::collections::{HashMap, HashSet};
@@ -65,7 +65,27 @@ use crate::storage::{
     PersistedState, DEFAULT_PANEL_WIDTH,
 };
 use crate::theme::ThemeMode;
-use crate::worktree::{create_worktree, merge_worktree, remove_worktree, WorktreeInfo};
+use crate::worktree::{
+    create_worktree, list_external_worktrees, merge_worktree, remove_worktree, ExternalWorktree,
+    WorktreeInfo,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TriageKind {
+    Permission = 0,
+    Question = 1,
+    Running = 2,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TriageItem {
+    pub conv_id: usize,
+    pub project_name: String,
+    pub title: String,
+    pub branch: Option<String>,
+    pub kind: TriageKind,
+    pub checkpoint: Option<String>,
+}
 
 pub const LOGO_BYTES: &[u8] = include_bytes!("../../tucano-logo-laranja-quadrado.png");
 
@@ -372,6 +392,9 @@ pub enum Message {
     // Track B — Git Worktrees
     CreateWorktreeConversation(usize, Option<String>),
     WorktreeCreated(usize, Result<WorktreeInfo, String>),
+    ExternalWorktreesLoaded(usize, Vec<ExternalWorktree>),
+    ImportExternalWorktree(usize, ExternalWorktree),
+    JumpToNextAttention,
     MergeActiveWorktree,
     WorktreeMerged(usize, Result<String, String>),
     RemoveActiveWorktree,
@@ -425,6 +448,7 @@ pub enum Message {
     ModelSearchChanged(String),
     SelectModelFamily(usize),
     SelectEffort(String),
+    CycleEffort,
     AgyLogin,
     AgyLogout,
 
@@ -486,6 +510,9 @@ pub enum Message {
     GitCancelDiscard,
     CommitMessageChanged(String),
     GitCommit,
+    DraftCommitWithAgent,
+    GitCreatePr,
+    GitPrCreated(usize, Result<String, String>),
     GitActionFinished(usize, Result<String, String>),
 
     // Track C — ConPTY Terminal
@@ -563,6 +590,13 @@ pub enum Message {
     BrowserPreviewLoaded(Result<crate::browser::BrowserCapture, String>),
     AttachBrowserPreviewToChat,
     SelectBrowserHistory(String),
+    ToggleBrowserInspectMode,
+    InspectBrowserPoint(f32, f32),
+    BrowserElementInspected(
+        Result<(crate::browser::BrowserCapture, crate::browser::PickedElement), String>,
+    ),
+    AttachPickedElementToChat,
+    ClearPickedElement,
     // Customizations / Skills manager
     ToggleSkillForm,
     SkillNameChanged(String),
@@ -656,6 +690,7 @@ pub struct TucanoApp {
     pub runtimes: HashMap<usize, ConvRuntime>,
     cancel_deadlines: HashMap<usize, Instant>,
     pub worktree_notice: Option<String>,
+    pub external_worktrees: HashMap<usize, Vec<ExternalWorktree>>,
 
     pub current_dir: PathBuf,
     pub expanded_dirs: HashSet<PathBuf>,
@@ -755,6 +790,8 @@ pub struct TucanoApp {
     pub browser_preview_url: Option<String>,
     pub browser_history: Vec<String>,
     pub browser_error: Option<String>,
+    pub browser_inspect_mode: bool,
+    pub browser_picked_element: Option<crate::browser::PickedElement>,
     // Skills / Customizations manager
     pub skill_form_open: bool,
     pub skill_name_input: String,
@@ -1052,6 +1089,7 @@ impl TucanoApp {
             runtimes: HashMap::new(),
             cancel_deadlines: HashMap::new(),
             worktree_notice: None,
+            external_worktrees: HashMap::new(),
             current_dir: active_cwd.clone(),
             expanded_dirs,
             tree_rows,
@@ -1134,6 +1172,8 @@ impl TucanoApp {
             browser_preview_url: None,
             browser_history: Vec::new(),
             browser_error: None,
+            browser_inspect_mode: false,
+            browser_picked_element: None,
             skill_form_open: false,
             skill_name_input: String::new(),
             skill_desc_input: String::new(),
@@ -1152,11 +1192,24 @@ impl TucanoApp {
 
         app.restore_fallback_questions_for_conv(active_conversation_id);
 
+        let initial_proj_path = app
+            .projects
+            .iter()
+            .find(|p| p.id == active_project_id)
+            .map(|p| p.path.clone());
+        let ext_wt_task = match initial_proj_path {
+            Some(path) => Task::perform(list_external_worktrees(path), move |res| {
+                Message::ExternalWorktreesLoaded(active_project_id, res.unwrap_or_default())
+            }),
+            None => Task::none(),
+        };
+
         let task = Task::batch([
             load_git_review_task(active_conversation_id, active_cwd),
             fetch_models_task(),
             fetch_usage_task(),
             app.trigger_page_scan(),
+            ext_wt_task,
         ]);
         (app, task)
     }
@@ -1330,6 +1383,109 @@ impl TucanoApp {
                 .conversations
                 .iter()
                 .any(|c| c.messages.iter().any(|m| m.streaming))
+    }
+
+    pub fn conversation_checkpoint(&self, conv_id: usize) -> Option<String> {
+        let conv = self.conversations.iter().find(|c| c.id == conv_id)?;
+        let msg = conv
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.role == Role::Agent && (m.streaming || m.work.is_some()))?;
+        if let Some(work) = &msg.work {
+            if let Some(step) = work.steps.last() {
+                let target = step.target.trim();
+                let summary = if target.is_empty() {
+                    step.verb.clone()
+                } else {
+                    format!("{} {}", step.verb, target)
+                };
+                if !summary.trim().is_empty() {
+                    return Some(summary);
+                }
+            }
+            if !work.thought.trim().is_empty() {
+                return Some("Pensando...".into());
+            }
+        }
+        if msg.streaming {
+            Some("Respondendo...".into())
+        } else {
+            None
+        }
+    }
+
+    pub fn triage_items(&self) -> Vec<TriageItem> {
+        let mut items = Vec::new();
+        for conv in &self.conversations {
+            let rt = self.conv_runtime(conv.id);
+            let has_perm = rt.is_some_and(|r| r.pending_permission.is_some());
+            let has_q = rt.is_some_and(|r| r.pending_questions.is_some());
+            let running = self.is_conv_running(conv.id);
+            let kind = if has_perm {
+                Some(TriageKind::Permission)
+            } else if has_q {
+                Some(TriageKind::Question)
+            } else if running {
+                Some(TriageKind::Running)
+            } else {
+                None
+            };
+            if let Some(kind) = kind {
+                let project_name = self
+                    .projects
+                    .iter()
+                    .find(|p| p.id == conv.project_id)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_else(|| "Projeto".into());
+                let checkpoint = match kind {
+                    TriageKind::Permission => rt
+                        .and_then(|r| r.pending_permission.as_ref())
+                        .map(|p| p.title.clone()),
+                    TriageKind::Question => rt
+                        .and_then(|r| r.pending_questions.as_ref())
+                        .and_then(|pq| pq.questions.get(pq.active_index))
+                        .map(|q| q.question.clone()),
+                    TriageKind::Running => self.conversation_checkpoint(conv.id),
+                };
+                items.push(TriageItem {
+                    conv_id: conv.id,
+                    project_name,
+                    title: conv.title.clone(),
+                    branch: conv.worktree_branch.clone(),
+                    kind,
+                    checkpoint,
+                });
+            }
+        }
+        items.sort_by_key(|item| (item.kind, item.conv_id));
+        items
+    }
+
+    pub fn attention_count(&self) -> usize {
+        self.triage_items()
+            .into_iter()
+            .filter(|i| matches!(i.kind, TriageKind::Permission | TriageKind::Question))
+            .count()
+    }
+
+    pub fn untracked_external_worktrees(&self, proj_id: usize) -> Vec<&ExternalWorktree> {
+        let Some(list) = self.external_worktrees.get(&proj_id) else {
+            return Vec::new();
+        };
+        let tracked: HashSet<String> = self
+            .conversations
+            .iter()
+            .filter(|c| c.project_id == proj_id)
+            .filter_map(|c| {
+                c.worktree_path
+                    .as_deref()
+                    .map(crate::worktree::normalize_path_key)
+            })
+            .collect();
+        list.iter()
+            .filter(|wt| !tracked.contains(&crate::worktree::normalize_path_key(&wt.path)))
+            .collect()
     }
 
     pub fn filtered_conversations_for_project(&self, project_id: usize) -> Vec<&Conversation> {
@@ -2000,10 +2156,19 @@ impl TucanoApp {
                 }
             }
             Message::ToggleProject(proj_id) => {
+                let mut expanded_path = None;
                 if let Some(proj) = self.projects.iter_mut().find(|p| p.id == proj_id) {
                     proj.expanded = !proj.expanded;
+                    if proj.expanded {
+                        expanded_path = Some(proj.path.clone());
+                    }
                 }
                 self.persist_state();
+                if let Some(path) = expanded_path {
+                    return Task::perform(list_external_worktrees(path), move |res| {
+                        Message::ExternalWorktreesLoaded(proj_id, res.unwrap_or_default())
+                    });
+                }
             }
             Message::SelectProject(proj_id) => {
                 if !self.projects.iter().any(|p| p.id == proj_id) {
@@ -2341,13 +2506,92 @@ impl TucanoApp {
                     };
                     self.conversations.insert(0, conv);
                     self.mark_conv_dirty(conv_id);
-                    self.worktree_notice = Some(format!("Worktree criado: {}", info.branch));
-                    return self.switch_to_conversation(conv_id, true);
+                    let notice = match info.bootstrap.summary() {
+                        Some(summary) => format!("Worktree criado: {} ({})", info.branch, summary),
+                        None => format!("Worktree criado: {}", info.branch),
+                    };
+                    self.worktree_notice = Some(notice);
+                    let setup_cmd = info.bootstrap.setup_command.clone();
+                    let switch_task = self.switch_to_conversation(conv_id, true);
+                    if let Some(cmd) = setup_cmd {
+                        self.ensure_pty_for_active();
+                        let pty_key = self.active_pty_key();
+                        if let Some(tx) = &self.pty_tx {
+                            let _ = tx.send(PtyCommand::Write {
+                                key: pty_key,
+                                data: format!("{}\r\n", cmd).into_bytes(),
+                            });
+                        }
+                    }
+                    return switch_task;
                 }
                 Err(err) => {
                     self.worktree_notice = Some(format!("Erro worktree: {}", err));
                 }
             },
+            Message::ExternalWorktreesLoaded(proj_id, list) => {
+                self.external_worktrees.insert(proj_id, list);
+            }
+            Message::ImportExternalWorktree(proj_id, wt) => {
+                let target_key = crate::worktree::normalize_path_key(&wt.path);
+                if let Some(existing) = self.conversations.iter().find(|c| {
+                    c.project_id == proj_id
+                        && c.worktree_path
+                            .as_deref()
+                            .is_some_and(|p| crate::worktree::normalize_path_key(p) == target_key)
+                }) {
+                    let id = existing.id;
+                    return self.switch_to_conversation(id, true);
+                }
+                let conv_id = self.alloc_id();
+                let label = wt
+                    .branch
+                    .as_deref()
+                    .map(|b| b.strip_prefix("tucano/").unwrap_or(b).to_string())
+                    .or_else(|| {
+                        wt.path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .map(ToString::to_string)
+                    })
+                    .unwrap_or_else(|| "externo".into());
+                let now = Local::now();
+                let conv = Conversation {
+                    id: conv_id,
+                    project_id: proj_id,
+                    agy_conversation_id: None,
+                    worktree_path: Some(wt.path.clone()),
+                    worktree_branch: wt.branch.clone(),
+                    title: format!("wt: {}", label),
+                    created: now,
+                    updated_at: Some(now.timestamp()),
+                    pinned: false,
+                    messages: Vec::new(),
+                    artifacts: Vec::new(),
+                    active_artifact: None,
+                };
+                self.conversations.insert(0, conv);
+                self.mark_conv_dirty(conv_id);
+                self.worktree_notice = Some(format!("Worktree importado: {}", label));
+                return self.switch_to_conversation(conv_id, true);
+            }
+            Message::JumpToNextAttention => {
+                let items: Vec<usize> = self
+                    .triage_items()
+                    .into_iter()
+                    .filter(|i| matches!(i.kind, TriageKind::Permission | TriageKind::Question))
+                    .map(|i| i.conv_id)
+                    .collect();
+                if items.is_empty() {
+                    return Task::none();
+                }
+                let next_id = items
+                    .iter()
+                    .position(|&id| id == self.active_conversation_id)
+                    .map(|idx| items[(idx + 1) % items.len()])
+                    .unwrap_or(items[0]);
+                return self.switch_to_conversation(next_id, true);
+            }
             Message::MergeActiveWorktree => {
                 let Some(conv) = self.active_conversation().cloned() else {
                     return Task::none();
@@ -3149,6 +3393,32 @@ impl TucanoApp {
                 }
                 self.persist_state();
             }
+            Message::CycleEffort => {
+                let options: Vec<String> = self
+                    .selected_family()
+                    .map(|fam| {
+                        fam.variants
+                            .iter()
+                            .filter_map(|v| v.effort.clone())
+                            .collect::<Vec<String>>()
+                    })
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or_else(|| {
+                        vec![
+                            "Low".into(),
+                            "Medium".into(),
+                            "High".into(),
+                            "XHigh".into(),
+                        ]
+                    });
+                let next = options
+                    .iter()
+                    .position(|e| e.eq_ignore_ascii_case(&self.agy_selected_effort))
+                    .map(|idx| options[(idx + 1) % options.len()].clone())
+                    .unwrap_or_else(|| options[0].clone());
+                self.composer_notice = Some(format!("Esforço: {}", effort_label_pt(&next)));
+                return self.update(Message::SelectEffort(next));
+            }
             Message::AgyLogin => {
                 if let Err(e) = launch_login() {
                     self.agy_status_error = Some(e);
@@ -3565,6 +3835,36 @@ impl TucanoApp {
                     vec!["commit".into(), "-m".into(), msg],
                     "Commit realizado com sucesso.".into(),
                 );
+            }
+            Message::DraftCommitWithAgent => {
+                let cid = self.active_conversation_id;
+                let prompt = "Sugira uma mensagem de commit concisa (Conventional Commits em português) e um resumo curto de PR com base no @diff atual.".to_string();
+                return self.dispatch_prompt_for_conv(
+                    cid,
+                    prompt,
+                    Vec::new(),
+                    vec![MentionTarget::GitDiff],
+                );
+            }
+            Message::GitCreatePr => {
+                let cwd = self.active_cwd();
+                let cid = self.active_conversation_id;
+                self.git_action_notice = Some("Criando Pull Request via gh CLI...".into());
+                return Task::perform(create_github_pr(cwd), move |res| {
+                    Message::GitPrCreated(cid, res)
+                });
+            }
+            Message::GitPrCreated(cid, res) => {
+                if self.active_conversation_id == cid {
+                    match res {
+                        Ok(url) => {
+                            self.git_action_notice = Some(format!("PR criado: {}", url));
+                        }
+                        Err(err) => {
+                            self.git_action_notice = Some(format!("Erro PR: {}", err));
+                        }
+                    }
+                }
             }
             Message::GitActionFinished(cid, res) => {
                 if self.active_conversation_id == cid {
@@ -4204,6 +4504,81 @@ impl TucanoApp {
             Message::SelectBrowserHistory(url) => {
                 self.browser_url = url;
                 return self.update(Message::CaptureBrowserPreview);
+            }
+            Message::ToggleBrowserInspectMode => {
+                self.browser_inspect_mode = !self.browser_inspect_mode;
+                if !self.browser_inspect_mode {
+                    self.browser_picked_element = None;
+                }
+            }
+            Message::InspectBrowserPoint(rel_x, rel_y) => {
+                if self.browser_loading {
+                    return Task::none();
+                }
+                let url = self
+                    .browser_preview_url
+                    .clone()
+                    .unwrap_or_else(|| self.browser_url.clone());
+                let viewport = self.browser_preview_viewport;
+                let (x, y) = crate::browser::map_click_to_viewport(rel_x, rel_y, viewport);
+                self.browser_loading = true;
+                self.browser_error = None;
+                return Task::perform(
+                    crate::browser::inspect_element_at(url, viewport, x, y),
+                    Message::BrowserElementInspected,
+                );
+            }
+            Message::BrowserElementInspected(res) => {
+                self.browser_loading = false;
+                match res {
+                    Ok((cap, el)) => {
+                        let handle = Handle::from_bytes(cap.png_bytes.clone());
+                        self.browser_preview_url = Some(cap.url);
+                        self.browser_preview_viewport = cap.viewport;
+                        self.browser_preview_handle = Some(handle);
+                        self.browser_preview_png = Some(cap.png_bytes);
+                        self.browser_picked_element = Some(el);
+                        self.browser_error = None;
+                    }
+                    Err(e) => {
+                        self.browser_error = Some(e);
+                    }
+                }
+            }
+            Message::AttachPickedElementToChat => {
+                let Some(el) = self.browser_picked_element.clone() else {
+                    return Task::none();
+                };
+                let url = self
+                    .browser_preview_url
+                    .clone()
+                    .unwrap_or_else(|| self.browser_url.clone());
+                let block = crate::browser::format_picked_element_prompt(&url, &el);
+                if self.composer_input.trim().is_empty() {
+                    self.composer_input = block;
+                } else {
+                    self.composer_input.push_str("\n\n");
+                    self.composer_input.push_str(&block);
+                }
+                if let Some(bytes) = self.browser_preview_png.clone() {
+                    let id = self.alloc_id();
+                    let handle = Handle::from_bytes(bytes.clone());
+                    self.composer_images.push(AttachedImage {
+                        id,
+                        name: format!("elemento-{}.png", el.tag),
+                        mime_type: "image/png".into(),
+                        bytes,
+                        handle,
+                    });
+                }
+                self.page = Page::Conversation;
+                self.composer_notice = Some(format!(
+                    "Elemento '{}' e print enviados ao chat.",
+                    el.selector
+                ));
+            }
+            Message::ClearPickedElement => {
+                self.browser_picked_element = None;
             }
             Message::ToggleSkillForm => {
                 self.skill_form_open = !self.skill_form_open;

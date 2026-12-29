@@ -205,6 +205,24 @@ fn review_view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
             .on_press(Message::SendDiffCommentsToAgent),
         );
     }
+    if app
+        .active_conversation()
+        .is_some_and(|c| c.worktree_branch.is_some())
+    {
+        header_row = header_row.push(
+            button(
+                row![
+                    icon(Icon::GitMerge, 11.0, p.text),
+                    text("Criar PR").size(11.0),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+            )
+            .padding([4, 8])
+            .style(secondary_btn(p))
+            .on_press(Message::GitCreatePr),
+        );
+    }
     header_row = header_row
         .push(
             button(text(if app.git_history_open { "Fechar histórico" } else { "Histórico" }).size(11.5))
@@ -292,6 +310,17 @@ fn review_view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
                     .padding([5, 8])
                     .size(11.5)
                     .style(bare_input(p)),
+                button(
+                    row![
+                        icon(Icon::Sparkle, 11.0, p.accent),
+                        text("IA").size(11.0),
+                    ]
+                    .spacing(3)
+                    .align_y(Alignment::Center),
+                )
+                .padding([4, 8])
+                .style(secondary_btn(p))
+                .on_press(Message::DraftCommitWithAgent),
                 button(text("Commit").size(11.5))
                     .padding([4, 10])
                     .style(primary_btn(p))
@@ -835,6 +864,21 @@ fn browser_view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
             .on_press(Message::SetBrowserViewport(
                 crate::browser::BrowserViewport::Mobile,
             )),
+        button(
+            text(if app.browser_inspect_mode {
+                "Inspecionar: ON"
+            } else {
+                "Inspecionar"
+            })
+            .size(10.5),
+        )
+        .padding([3, 8])
+        .style(tab_btn(p, app.browser_inspect_mode))
+        .on_press_maybe(
+            app.browser_preview_handle
+                .is_some()
+                .then_some(Message::ToggleBrowserInspectMode),
+        ),
     ]
     .spacing(5)
     .align_y(Alignment::Center);
@@ -881,32 +925,107 @@ fn browser_view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         );
     }
 
+    if let Some(el) = &app.browser_picked_element {
+        let styles_preview: String = el
+            .computed_styles
+            .iter()
+            .take(4)
+            .map(|(k, v)| format!("{}: {}", k, v))
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let picked_card = container(
+            column![
+                row![
+                    text(format!("<{}> {}", el.tag, el.selector))
+                        .size(11.0)
+                        .font(MONO)
+                        .color(p.accent),
+                    horizontal_space(),
+                    text(format!("{}x{}", el.rect.2, el.rect.3))
+                        .size(10.0)
+                        .font(MONO)
+                        .color(p.muted),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+                text(if styles_preview.is_empty() {
+                    el.text_preview.clone()
+                } else {
+                    styles_preview
+                })
+                .size(10.5)
+                .color(p.text_2),
+                row![
+                    button(
+                        row![
+                            icon(Icon::Send, 10.5, p.on_accent),
+                            text("Enviar elemento ao chat").size(11.0),
+                        ]
+                        .spacing(5)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([4, 9])
+                    .style(primary_btn(p))
+                    .on_press(Message::AttachPickedElementToChat),
+                    button(text("Limpar").size(10.5))
+                        .padding([4, 8])
+                        .style(secondary_btn(p))
+                        .on_press(Message::ClearPickedElement),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            ]
+            .spacing(5),
+        )
+        .padding([8, 10])
+        .width(Length::Fill)
+        .style(boxed(p.surface, p.accent, 8.0));
+        content_col = content_col.push(picked_card);
+    }
+
     if let Some(handle) = &app.browser_preview_handle {
         let cap_url = app.browser_preview_url.as_deref().unwrap_or(&app.browser_url);
-        let preview_card = container(
-            column![
-                text(format!(
-                    "Preview {} — {}",
-                    app.browser_preview_viewport.label(),
-                    cap_url
-                ))
-                    .size(10.5)
-                    .font(MONO)
-                    .color(p.muted),
-                scrollable(
-                    iced::widget::image(handle.clone())
-                        .width(Length::Fill)
-                        .content_fit(iced::ContentFit::Contain),
-                )
+        let hint = if app.browser_inspect_mode {
+            "Modo Inspecionar ativo — clique em qualquer elemento do preview para capturar DOM + CSS"
+        } else {
+            ""
+        };
+        let preview_img: Element<'a, Message> = {
+            let img = iced::widget::image(handle.clone())
+                .width(Length::Fill)
+                .content_fit(iced::ContentFit::Contain);
+            if app.browser_inspect_mode {
+                Element::new(PreviewClickBox::new(img.into(), |rx, ry| {
+                    Message::InspectBrowserPoint(rx, ry)
+                }))
+            } else {
+                img.into()
+            }
+        };
+        let mut card_col = column![
+            text(format!(
+                "Preview {} — {}",
+                app.browser_preview_viewport.label(),
+                cap_url
+            ))
+            .size(10.5)
+            .font(MONO)
+            .color(p.muted),
+        ]
+        .spacing(6);
+        if !hint.is_empty() {
+            card_col = card_col.push(text(hint).size(10.5).color(p.accent));
+        }
+        card_col = card_col.push(
+            scrollable(preview_img)
                 .height(Length::Fill)
                 .style(thin_scroll(p)),
-            ]
-            .spacing(6),
-        )
-        .padding(10)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(boxed(p.surface, p.border, 10.0));
+        );
+        let preview_card = container(card_col)
+            .padding(10)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(boxed(p.surface, p.border, 10.0));
         content_col = content_col.push(preview_card);
     } else {
         content_col = content_col.push(
@@ -1155,4 +1274,118 @@ fn empty_owned<'a>(msg: String, p: Palette) -> Element<'a, Message> {
         .padding(24)
         .center(Length::Fill)
         .into()
+}
+
+struct PreviewClickBox<'a, F> {
+    content: Element<'a, Message>,
+    on_click: F,
+}
+
+impl<'a, F> PreviewClickBox<'a, F>
+where
+    F: Fn(f32, f32) -> Message,
+{
+    fn new(content: Element<'a, Message>, on_click: F) -> Self {
+        Self { content, on_click }
+    }
+}
+
+impl<F> iced::advanced::Widget<Message, iced::Theme, iced::Renderer> for PreviewClickBox<'_, F>
+where
+    F: Fn(f32, f32) -> Message,
+{
+    fn size(&self) -> iced::Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn children(&self) -> Vec<iced::advanced::widget::Tree> {
+        vec![iced::advanced::widget::Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut iced::advanced::widget::Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn layout(
+        &self,
+        tree: &mut iced::advanced::widget::Tree,
+        renderer: &iced::Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) -> iced::advanced::layout::Node {
+        self.content
+            .as_widget()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn draw(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+    ) {
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn on_event(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        event: iced::Event,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn iced::advanced::Clipboard,
+        shell: &mut iced::advanced::Shell<'_, Message>,
+        viewport: &iced::Rectangle,
+    ) -> iced::event::Status {
+        if let iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)) =
+            event
+        {
+            let bounds = layout.bounds();
+            if let Some(pos) = cursor.position_in(bounds) {
+                if bounds.width > 1.0 && bounds.height > 1.0 {
+                    let rx = (pos.x / bounds.width).clamp(0.0, 1.0);
+                    let ry = (pos.y / bounds.height).clamp(0.0, 1.0);
+                    shell.publish((self.on_click)(rx, ry));
+                    return iced::event::Status::Captured;
+                }
+            }
+        }
+        self.content.as_widget_mut().on_event(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        )
+    }
+
+    fn mouse_interaction(
+        &self,
+        _tree: &iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::mouse::Cursor,
+        _viewport: &iced::Rectangle,
+        _renderer: &iced::Renderer,
+    ) -> iced::mouse::Interaction {
+        if cursor.is_over(layout.bounds()) {
+            iced::mouse::Interaction::Crosshair
+        } else {
+            iced::mouse::Interaction::default()
+        }
+    }
 }

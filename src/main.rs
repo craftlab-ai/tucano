@@ -19,6 +19,7 @@ mod state;
 mod storage;
 mod theme;
 mod ui;
+mod workspace_config;
 mod worktree;
 
 use iced::{window, Size, Theme};
