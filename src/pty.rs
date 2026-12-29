@@ -152,6 +152,20 @@ impl TerminalBuffer {
         !self.lines.is_empty() || !self.cur_line.is_empty()
     }
 
+    /// Returns references to up to `limit` most recent committed lines without cloning the buffer.
+    pub fn tail_lines(&self, limit: usize) -> Vec<&TermLine> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        let skip = self.lines.len().saturating_sub(limit);
+        self.lines.iter().skip(skip).collect()
+    }
+
+    /// Collapses the active (uncommitted) terminal line, if non-empty.
+    pub fn cur_line_preview(&self) -> Option<TermLine> {
+        (!self.cur_line.is_empty()).then(|| collapse_line(&self.cur_line))
+    }
+
     pub fn visible_lines(&self) -> Vec<TermLine> {
         let mut out: Vec<TermLine> = self.lines.iter().cloned().collect();
         if !self.cur_line.is_empty() || out.is_empty() {
@@ -716,5 +730,28 @@ mod tests {
         let rendered: String = lines[0].spans.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(rendered.chars().count(), MAX_COLS);
         assert!(rendered.ends_with('x'));
+    }
+
+    #[test]
+    fn tail_lines_and_cur_line_preview_return_recent_slice_without_full_clone() {
+        let mut buf = TerminalBuffer::new();
+        assert!(buf.tail_lines(5).is_empty());
+        assert!(buf.cur_line_preview().is_none());
+
+        for i in 0..10 {
+            buf.feed(format!("linha {}\n", i).as_bytes());
+        }
+        buf.feed(b"ativo>");
+
+        let tail = buf.tail_lines(3);
+        assert_eq!(tail.len(), 3);
+        assert_eq!(tail[0].spans[0].text, "linha 7");
+        assert_eq!(tail[1].spans[0].text, "linha 8");
+        assert_eq!(tail[2].spans[0].text, "linha 9");
+        assert!(buf.tail_lines(0).is_empty());
+        assert_eq!(buf.tail_lines(50).len(), 10);
+
+        let cur = buf.cur_line_preview().expect("active line expected");
+        assert_eq!(cur.spans[0].text, "ativo>");
     }
 }

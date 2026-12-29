@@ -1,14 +1,14 @@
 use std::path::Path;
 
 use iced::widget::{button, column, container, horizontal_space, row, rule, scrollable, text, text_editor};
-use iced::{highlighter, Alignment, Border, Color, Element, Length, Theme};
+use iced::{highlighter, Alignment, Border, Color, Element, Length};
 
 use crate::lsp::{DiagSeverity, LspStatus};
 use crate::model::badge_for;
-use crate::state::{Message, TucanoApp};
+use crate::state::{editor_find_input_id, lsp_rename_input_id, Message, TucanoApp};
 use crate::theme::{
-    boxed, chip, fill, hairline, icon_btn, primary_btn, secondary_btn, tab_btn, thin_scroll,
-    Palette, ThemeMode, MEDIUM, MONO,
+    boxed, chip, code_editor, fill, hairline, icon_btn, primary_btn, search_input, secondary_btn,
+    tab_btn, thin_scroll, Palette, ThemeMode, MEDIUM, MONO,
 };
 use crate::ui::icons::{icon, Icon};
 
@@ -154,7 +154,7 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
 
     let rel_path_full = active_tab
         .path
-        .strip_prefix(&app.active_cwd())
+        .strip_prefix(app.active_cwd())
         .ok()
         .map(|rel| rel.to_string_lossy().replace('\\', "/"))
         .unwrap_or_else(|| active_tab.path.display().to_string());
@@ -453,7 +453,7 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         .size(12.5)
         .padding([10, 12])
         .highlight(syntax, hl_theme)
-        .style(editor_style(p))
+        .style(code_editor(p, 0.30))
         .height(Length::Fill);
 
     let mut body_col = column![
@@ -466,23 +466,27 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
     .height(Length::Fill);
 
     if app.editor_find_open {
-        let matches = app.editor_find_matches();
-        let count_lbl = if app.editor_find_query.trim().is_empty() {
-            "0/0".to_string()
-        } else if matches.is_empty() {
+        let matches = app.editor_find_matches_cached();
+        let count_lbl = if app.editor_find_query.trim().is_empty() || matches.is_empty() {
             "0/0".to_string()
         } else {
-            format!("{}/{}", (app.editor_find_index % matches.len()) + 1, matches.len())
+            format!(
+                "{}/{}",
+                (app.editor_find_index % matches.len()) + 1,
+                matches.len()
+            )
         };
         let find_bar = container(
             row![
                 icon(Icon::Search, 12.0, p.muted),
                 iced::widget::text_input("Buscar no arquivo (Ctrl+F)...", &app.editor_find_query)
+                    .id(editor_find_input_id())
                     .on_input(Message::EditorFindQueryChanged)
                     .on_submit(Message::EditorFindNext)
                     .padding([4, 8])
                     .size(12.0)
                     .font(MONO)
+                    .style(search_input(p))
                     .width(Length::Fill),
                 text(count_lbl)
                     .size(10.5)
@@ -518,11 +522,13 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
             row![
                 text("Renomear símbolo:").size(11.5).font(MEDIUM).color(p.text),
                 iced::widget::text_input("Novo nome...", &app.lsp_rename_input)
+                    .id(lsp_rename_input_id())
                     .on_input(Message::LspRenameInputChanged)
                     .on_submit(Message::LspSubmitRename)
                     .padding([4, 8])
                     .size(12)
                     .font(MONO)
+                    .style(search_input(p))
                     .width(Length::Fixed(220.0)),
                 button(text("Aplicar").size(11))
                     .padding([4, 10])
@@ -732,21 +738,6 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         .push(meta_bar);
 
     body_col.into()
-}
-
-fn editor_style(p: Palette) -> impl Fn(&Theme, text_editor::Status) -> text_editor::Style {
-    move |_, _| text_editor::Style {
-        background: p.bg.into(),
-        border: Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 0.0.into(),
-        },
-        icon: p.muted,
-        placeholder: p.muted,
-        value: p.text,
-        selection: Color { a: 0.30, ..p.accent },
-    }
 }
 
 fn breadcrumb_segments(rel_path: &str) -> Vec<String> {

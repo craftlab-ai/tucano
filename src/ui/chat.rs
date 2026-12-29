@@ -1,4 +1,4 @@
-use chrono::Local;
+use chrono::{DateTime, Local};
 use iced::widget::{
     button, column, container, horizontal_space, image, mouse_area, rich_text, row, rule,
     scrollable, span, stack, text, text_input,
@@ -31,11 +31,11 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         .active_project()
         .map(|pr| pr.name.as_str())
         .unwrap_or("Workspace");
-    let proj_path = app.active_cwd().display().to_string();
 
     let stream_content: Element<'a, Message> = if conv.messages.is_empty() {
-        empty_state(app, proj_name, proj_path, p)
+        empty_state(app, proj_name, p)
     } else {
+        let now = Local::now();
         let mut items = column![].spacing(20);
         let last_agent_id = conv
             .messages
@@ -46,7 +46,7 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
 
         for msg in &conv.messages {
             let show_review_summary = last_agent_id == Some(msg.id);
-            items = items.push(view_message(app, conv, msg, show_review_summary, p));
+            items = items.push(view_message(app, conv, msg, show_review_summary, now, p));
         }
 
         if app.is_active_running() {
@@ -108,9 +108,9 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
 fn empty_state<'a>(
     app: &'a TucanoApp,
     proj_name: &'a str,
-    proj_path: String,
     p: Palette,
 ) -> Element<'a, Message> {
+    let proj_path = app.active_cwd().display().to_string();
     let quick_pills = row![
         button(text("Inspecionar workspace").size(12))
             .padding([7, 12])
@@ -156,6 +156,7 @@ fn view_message<'a>(
     conv: &'a Conversation,
     msg: &'a ChatMessage,
     show_review_summary: bool,
+    now: DateTime<Local>,
     p: Palette,
 ) -> Element<'a, Message> {
     match msg.role {
@@ -352,7 +353,7 @@ fn view_message<'a>(
                 }
             }
 
-            let ts_label = format_msg_timestamp(msg.created, Local::now());
+            let ts_label = format_msg_timestamp(msg.created, now);
             let is_copied = app.copied_msg_id == Some(msg.id);
             let can_resend = !app.is_active_running()
                 && !msg.streaming
@@ -666,12 +667,8 @@ fn model_picker_overlay<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Messa
 
     let mut effort_row = row![].spacing(5).align_y(Alignment::Center);
     if let Some(fam) = app.selected_family() {
-        let efforts: Vec<&str> = fam
-            .variants
-            .iter()
-            .filter_map(|m| m.effort.as_deref())
-            .collect();
-        if !efforts.is_empty() {
+        let has_efforts = fam.variants.iter().any(|m| m.effort.is_some());
+        if has_efforts {
             effort_row = effort_row.push(
                 text(effort_label_pt(&app.agy_selected_effort))
                     .size(11.5)
@@ -679,7 +676,7 @@ fn model_picker_overlay<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Messa
                     .color(p.text_2),
             );
             effort_row = effort_row.push(horizontal_space());
-            for eff in efforts {
+            for eff in fam.variants.iter().filter_map(|m| m.effort.as_deref()) {
                 let active = app.agy_selected_effort.eq_ignore_ascii_case(eff);
                 effort_row = effort_row.push(
                     button(text(effort_label_pt(eff)).size(11.5).font(MEDIUM))

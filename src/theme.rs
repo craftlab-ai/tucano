@@ -1,7 +1,7 @@
 //! Design tokens extracted from the public Antigravity UI references
 //! (antigravity.google simulator + docs screenshots), with Tucano orange as accent.
 
-use iced::widget::{button, container, rule, scrollable, text_input};
+use iced::widget::{button, container, rule, scrollable, text_editor, text_input};
 use iced::{font, Border, Color, Font, Shadow, Theme, Vector};
 
 pub const MONO: Font = Font::MONOSPACE;
@@ -384,6 +384,24 @@ pub fn search_input(p: Palette) -> impl Fn(&Theme, text_input::Status) -> text_i
         placeholder: p.muted,
         value: p.text,
         selection: Color { a: 0.35, ..p.accent },
+    }
+}
+
+/// Shared flat style for syntax-highlighted `text_editor` widgets.
+pub fn code_editor(
+    p: Palette,
+    selection_alpha: f32,
+) -> impl Fn(&Theme, text_editor::Status) -> text_editor::Style {
+    move |_, _| text_editor::Style {
+        background: p.bg.into(),
+        border: border(Color::TRANSPARENT, 0.0, 0.0),
+        icon: p.muted,
+        placeholder: p.muted,
+        value: p.text,
+        selection: Color {
+            a: selection_alpha,
+            ..p.accent
+        },
     }
 }
 

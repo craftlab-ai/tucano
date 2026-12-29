@@ -14,10 +14,10 @@ use iced::widget::{
 use iced::{highlighter, Alignment, Border, Color, Element, Length, Padding};
 
 use crate::model::{badge_for, Page};
-use crate::state::{Message, TucanoApp};
+use crate::state::{quick_open_input_id, Message, TucanoApp};
 use crate::theme::{
-    boxed, chip, fill, hairline, icon_btn, row_btn, search_input, secondary_btn, selector_btn,
-    thin_scroll, Palette, ThemeMode, MEDIUM, MONO,
+    boxed, chip, code_editor, fill, hairline, icon_btn, row_btn, search_input, secondary_btn,
+    selector_btn, thin_scroll, Palette, ThemeMode, MEDIUM, MONO,
 };
 use crate::ui::icons::{icon, Icon};
 
@@ -127,6 +127,7 @@ fn panel_splitter<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
 
 fn quick_open_overlay<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
     let input = text_input("Abrir arquivo por nome ou caminho (Ctrl+P)...", &app.quick_open_query)
+        .id(quick_open_input_id())
         .on_input(Message::QuickOpenQueryChanged)
         .on_submit(Message::PopupAccept)
         .padding([7, 10])
@@ -201,7 +202,7 @@ fn quick_open_overlay<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message
 
     let preview_pane: Element<'a, Message> = if let Some(path) = &app.quick_open_preview_path {
         let rel = path
-            .strip_prefix(&app.active_cwd())
+            .strip_prefix(app.active_cwd())
             .unwrap_or(path)
             .to_string_lossy()
             .replace('\\', "/");
@@ -232,18 +233,7 @@ fn quick_open_overlay<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message
             .size(11.5)
             .padding([8, 10])
             .highlight(syntax, hl_theme)
-            .style(move |_, _| text_editor::Style {
-                background: p.bg.into(),
-                border: Border {
-                    color: Color::TRANSPARENT,
-                    width: 0.0,
-                    radius: 0.0.into(),
-                },
-                icon: p.muted,
-                placeholder: p.muted,
-                value: p.text,
-                selection: Color { a: 0.25, ..p.accent },
-            })
+            .style(code_editor(p, 0.25))
             .height(Length::Fill);
 
         column![

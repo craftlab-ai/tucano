@@ -1,6 +1,12 @@
 //! Lightweight Markdown renderer for `iced 0.13` supporting headings, lists,
 //! fenced code blocks, bold text, inline code chips, and clickable links.
 
+use std::cell::RefCell;
+use std::collections::hash_map::DefaultHasher;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+
 use iced::widget::{
     button, column, container, horizontal_space, rich_text, row, rule, span, text,
 };
@@ -126,13 +132,62 @@ pub fn code_block_copy_id(msg_id: usize, block_idx: usize) -> usize {
     high_bit | msg_part | blk_part
 }
 
-pub fn view<'a>(
-    body: &'a str,
-    msg_id: usize,
-    copied_id: Option<usize>,
-    p: Palette,
-) -> Element<'a, Message> {
-    let mut blocks = column![].spacing(6).width(Length::Fill);
+const MD_CACHE_CAP: usize = 256;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum OwnedInlineToken {
+    Text(String),
+    Bold(String),
+    Code(String),
+    Link { label: String, url: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MdBlock {
+    Spacer,
+    Heading {
+        level: u8,
+        tokens: Vec<OwnedInlineToken>,
+    },
+    Bullet(Vec<OwnedInlineToken>),
+    Paragraph(Vec<OwnedInlineToken>),
+    CodeBlock {
+        lang: String,
+        code: String,
+        block_idx: usize,
+    },
+}
+
+type MdCacheKey = (usize, usize, u64);
+
+thread_local! {
+    static MD_CACHE: RefCell<HashMap<MdCacheKey, Arc<Vec<MdBlock>>>> =
+        RefCell::new(HashMap::new());
+}
+
+fn hash_body(body: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    body.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn parse_inline_owned(line: &str) -> Vec<OwnedInlineToken> {
+    parse_inline(line)
+        .into_iter()
+        .map(|tok| match tok {
+            InlineToken::Text(t) => OwnedInlineToken::Text(t.to_string()),
+            InlineToken::Bold(b) => OwnedInlineToken::Bold(b.to_string()),
+            InlineToken::Code(c) => OwnedInlineToken::Code(c.to_string()),
+            InlineToken::Link { label, url } => OwnedInlineToken::Link {
+                label: label.to_string(),
+                url: url.to_string(),
+            },
+        })
+        .collect()
+}
+
+fn parse_blocks(body: &str) -> Vec<MdBlock> {
+    let mut ast = Vec::new();
     let mut in_code = false;
     let mut code_lang = String::new();
     let mut code_buf = Vec::<&str>::new();
@@ -141,19 +196,13 @@ pub fn view<'a>(
     for line in body.lines() {
         if let Some(fence) = line.trim_start().strip_prefix("```") {
             if in_code {
-                let code_text = code_buf.join("\n");
-                let copy_id = code_block_copy_id(msg_id, block_idx);
-                let is_copied = copied_id == Some(copy_id);
-                blocks = blocks.push(code_block_view(
-                    &code_lang,
-                    code_text,
-                    copy_id,
-                    is_copied,
-                    p,
-                ));
+                ast.push(MdBlock::CodeBlock {
+                    lang: std::mem::take(&mut code_lang),
+                    code: code_buf.join("\n"),
+                    block_idx,
+                });
                 block_idx += 1;
                 code_buf.clear();
-                code_lang.clear();
                 in_code = false;
             } else {
                 code_lang = fence.trim().to_string();
@@ -169,43 +218,107 @@ pub fn view<'a>(
 
         let trimmed = line.trim();
         if trimmed.is_empty() {
-            blocks = blocks.push(container(text("")).height(3));
+            ast.push(MdBlock::Spacer);
             continue;
         }
 
         if let Some(h) = trimmed.strip_prefix("### ") {
-            blocks = blocks.push(rich_line(h, p, 14.0, Some(MEDIUM)));
+            ast.push(MdBlock::Heading {
+                level: 3,
+                tokens: parse_inline_owned(h),
+            });
         } else if let Some(h) = trimmed.strip_prefix("## ") {
-            blocks = blocks.push(rich_line(h, p, 15.5, Some(SEMIBOLD)));
+            ast.push(MdBlock::Heading {
+                level: 2,
+                tokens: parse_inline_owned(h),
+            });
         } else if let Some(h) = trimmed.strip_prefix("# ") {
-            blocks = blocks.push(rich_line(h, p, 17.5, Some(SEMIBOLD)));
+            ast.push(MdBlock::Heading {
+                level: 1,
+                tokens: parse_inline_owned(h),
+            });
         } else if let Some(item) = trimmed
             .strip_prefix("- ")
             .or_else(|| trimmed.strip_prefix("* "))
         {
-            blocks = blocks.push(
-                row![
-                    container(text("•").size(13.0).color(p.muted)).padding([0, 4]),
-                    rich_line(item, p, 13.5, None),
-                ]
-                .spacing(4)
-                .width(Length::Fill),
-            );
+            ast.push(MdBlock::Bullet(parse_inline_owned(item)));
         } else {
-            blocks = blocks.push(rich_line(trimmed, p, 13.5, None));
+            ast.push(MdBlock::Paragraph(parse_inline_owned(trimmed)));
         }
     }
 
     if in_code && !code_buf.is_empty() {
-        let copy_id = code_block_copy_id(msg_id, block_idx);
-        let is_copied = copied_id == Some(copy_id);
-        blocks = blocks.push(code_block_view(
-            &code_lang,
-            code_buf.join("\n"),
-            copy_id,
-            is_copied,
-            p,
-        ));
+        ast.push(MdBlock::CodeBlock {
+            lang: code_lang,
+            code: code_buf.join("\n"),
+            block_idx,
+        });
+    }
+
+    ast
+}
+
+fn cached_blocks(msg_id: usize, body: &str) -> Arc<Vec<MdBlock>> {
+    let key = (msg_id, body.len(), hash_body(body));
+    if let Some(hit) = MD_CACHE.with(|c| c.borrow().get(&key).cloned()) {
+        return hit;
+    }
+    let parsed = Arc::new(parse_blocks(body));
+    MD_CACHE.with(|c| {
+        let mut map = c.borrow_mut();
+        if map.len() >= MD_CACHE_CAP && !map.contains_key(&key) {
+            map.clear();
+        }
+        map.insert(key, Arc::clone(&parsed));
+    });
+    parsed
+}
+
+pub fn view<'a>(
+    body: &'a str,
+    msg_id: usize,
+    copied_id: Option<usize>,
+    p: Palette,
+) -> Element<'a, Message> {
+    let ast = cached_blocks(msg_id, body);
+    let mut blocks = column![].spacing(6).width(Length::Fill);
+
+    for block in ast.iter() {
+        match block {
+            MdBlock::CodeBlock {
+                lang,
+                code,
+                block_idx,
+            } => {
+                let copy_id = code_block_copy_id(msg_id, *block_idx);
+                let is_copied = copied_id == Some(copy_id);
+                blocks = blocks.push(code_block_view(lang, code.clone(), copy_id, is_copied, p));
+            }
+            MdBlock::Spacer => {
+                blocks = blocks.push(container(text("")).height(3));
+            }
+            MdBlock::Heading { level, tokens } => {
+                let (size, font) = match level {
+                    3 => (14.0, MEDIUM),
+                    2 => (15.5, SEMIBOLD),
+                    _ => (17.5, SEMIBOLD),
+                };
+                blocks = blocks.push(render_rich_line(tokens, p, size, Some(font)));
+            }
+            MdBlock::Bullet(tokens) => {
+                blocks = blocks.push(
+                    row![
+                        container(text("•").size(13.0).color(p.muted)).padding([0, 4]),
+                        render_rich_line(tokens, p, 13.5, None),
+                    ]
+                    .spacing(4)
+                    .width(Length::Fill),
+                );
+            }
+            MdBlock::Paragraph(tokens) => {
+                blocks = blocks.push(render_rich_line(tokens, p, 13.5, None));
+            }
+        }
     }
 
     blocks.into()
@@ -259,28 +372,29 @@ fn code_block_view<'a>(
         .into()
 }
 
-fn rich_line<'a>(
-    line: &'a str,
+fn render_rich_line<'a>(
+    tokens: &[OwnedInlineToken],
     p: Palette,
     size: f32,
     base_font: Option<iced::Font>,
 ) -> Element<'a, Message> {
-    let mut spans: Vec<iced::widget::text::Span<'a, Message, iced::Font>> = Vec::new();
-    for tok in parse_inline(line) {
+    let mut spans: Vec<iced::widget::text::Span<'a, Message, iced::Font>> =
+        Vec::with_capacity(tokens.len());
+    for tok in tokens {
         match tok {
-            InlineToken::Text(t) => {
-                let mut s = span(t).color(p.text);
+            OwnedInlineToken::Text(t) => {
+                let mut s = span(t.clone()).color(p.text);
                 if let Some(f) = base_font {
                     s = s.font(f);
                 }
                 spans.push(s);
             }
-            InlineToken::Bold(b) => {
-                spans.push(span(b).font(SEMIBOLD).color(p.text));
+            OwnedInlineToken::Bold(b) => {
+                spans.push(span(b.clone()).font(SEMIBOLD).color(p.text));
             }
-            InlineToken::Code(c) => {
+            OwnedInlineToken::Code(c) => {
                 spans.push(
-                    span(c)
+                    span(c.clone())
                         .font(MONO)
                         .color(p.code_text)
                         .background(p.code_bg)
@@ -292,12 +406,12 @@ fn rich_line<'a>(
                         .padding([1, 5]),
                 );
             }
-            InlineToken::Link { label, url } => {
+            OwnedInlineToken::Link { label, url } => {
                 spans.push(
-                    span(label)
+                    span(label.clone())
                         .color(p.plan_text)
                         .underline(true)
-                        .link(Message::OpenLink(url.to_string())),
+                        .link(Message::OpenLink(url.clone())),
                 );
             }
         }
@@ -377,5 +491,47 @@ mod tests {
         assert_ne!(id0, 10);
         assert_ne!(id0, id1);
         assert_ne!(id0, id_other);
+    }
+
+    #[test]
+    fn caches_parsed_markdown_blocks_and_caps_entries() {
+        let body = "# Titulo\n\n- item **forte**\n```rs\nfn main() {}\n```\n```txt\nsem fechar";
+        let a = cached_blocks(9001, body);
+        let b = cached_blocks(9001, body);
+        assert!(Arc::ptr_eq(&a, &b));
+        assert_eq!(
+            a.len(),
+            5,
+            "expected heading, spacer, bullet, closed code block, unclosed code block"
+        );
+        assert!(matches!(a[0], MdBlock::Heading { level: 1, .. }));
+        assert!(matches!(a[1], MdBlock::Spacer));
+        assert!(matches!(a[2], MdBlock::Bullet(_)));
+        assert!(matches!(
+            a[3],
+            MdBlock::CodeBlock {
+                block_idx: 0,
+                ..
+            }
+        ));
+        assert!(matches!(
+            a[4],
+            MdBlock::CodeBlock {
+                block_idx: 1,
+                ..
+            }
+        ));
+
+        let c = cached_blocks(9002, body);
+        assert!(!Arc::ptr_eq(&a, &c));
+
+        let d = cached_blocks(9001, "outro texto");
+        assert!(!Arc::ptr_eq(&a, &d));
+
+        for i in 0..(MD_CACHE_CAP + 10) {
+            let _ = cached_blocks(10_000 + i, "linha");
+        }
+        let len = MD_CACHE.with(|cache| cache.borrow().len());
+        assert!(len <= MD_CACHE_CAP);
     }
 }

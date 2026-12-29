@@ -248,7 +248,7 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
                             .style(chip(p.accent, 999.0)),
                     );
                 } else if is_running {
-                    let pulse_high = (app.activity_pulse_phase % 2) == 0;
+                    let pulse_high = app.activity_pulse_phase.is_multiple_of(2);
                     let halo_alpha = if pulse_high { 0.45 } else { 0.16 };
                     let core_color = if pulse_high { p.accent } else { p.accent_hover };
                     let pulse_dot = container(

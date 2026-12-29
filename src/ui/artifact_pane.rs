@@ -682,8 +682,10 @@ fn terminal_view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
     }
 
     if let Some(buf) = app.pty_buffers.get(&pty_key).filter(|b| b.has_output()) {
-        let lines = buf.visible_lines();
-        for line in lines.iter().rev().take(300).rev() {
+        let cur_line = buf.cur_line_preview();
+        let tail_limit = if cur_line.is_some() { 299 } else { 300 };
+        let committed = buf.tail_lines(tail_limit);
+        for line in committed.into_iter().chain(cur_line.as_ref()) {
             let mut spans: Vec<iced::widget::text::Span<'_, Message, iced::Font>> = Vec::new();
             for sp in &line.spans {
                 let s = iced::widget::span(sp.text.clone())
