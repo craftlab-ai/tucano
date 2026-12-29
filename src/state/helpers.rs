@@ -25,7 +25,11 @@ pub(super) fn handle_panel_drag_event(
     }
 }
 
-pub(super) fn handle_shortcut(key: Key, modifiers: Modifiers) -> Option<Message> {
+fn handle_shortcut_inner(
+    key: Key,
+    modifiers: Modifiers,
+    include_popup_keys: bool,
+) -> Option<Message> {
     match key {
         Key::Named(Named::Escape) => return Some(Message::PopupEscape),
         Key::Named(Named::F12) if !modifiers.control() && !modifiers.alt() => {
@@ -37,13 +41,19 @@ pub(super) fn handle_shortcut(key: Key, modifiers: Modifiers) -> Option<Message>
         Key::Named(Named::Space) if modifiers.control() && !modifiers.alt() => {
             return Some(Message::LspRequestCompletion);
         }
-        Key::Named(Named::ArrowUp) if !modifiers.control() && !modifiers.alt() => {
+        Key::Named(Named::ArrowUp)
+            if include_popup_keys && !modifiers.control() && !modifiers.alt() =>
+        {
             return Some(Message::PopupUp);
         }
-        Key::Named(Named::ArrowDown) if !modifiers.control() && !modifiers.alt() => {
+        Key::Named(Named::ArrowDown)
+            if include_popup_keys && !modifiers.control() && !modifiers.alt() =>
+        {
             return Some(Message::PopupDown);
         }
-        Key::Named(Named::Tab) if !modifiers.control() && !modifiers.alt() => {
+        Key::Named(Named::Tab)
+            if include_popup_keys && !modifiers.control() && !modifiers.alt() =>
+        {
             return Some(Message::PopupAccept);
         }
         _ => {}
@@ -64,6 +74,58 @@ pub(super) fn handle_shortcut(key: Key, modifiers: Modifiers) -> Option<Message>
         }
     }
     None
+}
+
+pub(super) fn handle_shortcut_base(key: Key, modifiers: Modifiers) -> Option<Message> {
+    handle_shortcut_inner(key, modifiers, false)
+}
+
+pub(super) fn handle_shortcut(key: Key, modifiers: Modifiers) -> Option<Message> {
+    handle_shortcut_inner(key, modifiers, true)
+}
+
+pub(super) fn run_git_diff_bounded(root: &Path, timeout: Duration) -> String {
+    let mut cmd = std::process::Command::new("git");
+    cmd.args(["diff", "HEAD"])
+        .current_dir(root)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    crate::process_host::apply_no_window_std(&mut cmd);
+
+    let Ok(mut child) = cmd.spawn() else {
+        return String::new();
+    };
+    let stdout = child.stdout.take();
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut out) = stdout {
+            let _ = out.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return String::new();
+            }
+        }
+    }
+
+    reader
+        .join()
+        .ok()
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default()
 }
 
 pub(super) fn read_file_bounded(path: &Path, max_bytes: usize) -> std::io::Result<(Vec<u8>, u64)> {
@@ -225,7 +287,7 @@ pub(super) async fn load_git_commit_diff(cwd: PathBuf, hash: String) -> Result<S
 }
 
 pub(super) fn load_or_backup_state(state_path: &Path) -> Option<PersistedState> {
-    match load_state_from(state_path) {
+    match load_state_with_jsonl(state_path) {
         Ok(saved) => Some(saved),
         Err(_) => {
             let mut bak_os = state_path.as_os_str().to_os_string();
@@ -241,7 +303,7 @@ pub(super) fn load_or_backup_state(state_path: &Path) -> Option<PersistedState> 
             }
 
             if bak_path.exists() {
-                load_state_from(&bak_path).ok()
+                load_state_with_jsonl(&bak_path).ok()
             } else {
                 None
             }
@@ -278,25 +340,18 @@ pub fn default_user_home() -> Option<PathBuf> {
         .filter(|p| !p.as_os_str().is_empty())
 }
 
-pub fn scan_page_assets(
-    root: &Path,
-) -> (
+pub type PageAssets = (
     Vec<(String, PathBuf)>,
     Vec<CustomizationItem>,
     Vec<(LspKind, bool)>,
-) {
+);
+
+pub fn scan_page_assets(root: &Path) -> PageAssets {
     let home = default_user_home();
     scan_page_assets_with_home(root, home.as_deref())
 }
 
-pub fn scan_page_assets_with_home(
-    root: &Path,
-    user_home: Option<&Path>,
-) -> (
-    Vec<(String, PathBuf)>,
-    Vec<CustomizationItem>,
-    Vec<(LspKind, bool)>,
-) {
+pub fn scan_page_assets_with_home(root: &Path, user_home: Option<&Path>) -> PageAssets {
     let workflows = scan_candidate_files(
         root,
         &[".agent/workflows", ".gemini/workflows", ".github/workflows"],

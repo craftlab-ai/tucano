@@ -11,10 +11,10 @@ pub use helpers::{filter_customizations, scan_page_assets};
 use helpers::scan_customizations;
 use helpers::{
     build_directory_context_summary, extract_lines_around, fetch_models_task, fetch_usage_task,
-    handle_panel_drag_event, handle_shortcut, load_git_commit_diff, load_git_history,
-    load_git_review_task, load_or_backup_state, move_cursor_to_line, open_in_browser,
-    parse_file_uri, parse_rfc3339_local, read_file_bounded, run_git_action_task,
-    scan_page_assets_with_home,
+    handle_panel_drag_event, handle_shortcut, handle_shortcut_base, load_git_commit_diff,
+    load_git_history, load_git_review_task, load_or_backup_state, move_cursor_to_line,
+    open_in_browser, parse_file_uri, parse_rfc3339_local, read_file_bounded, run_git_action_task,
+    run_git_diff_bounded, scan_page_assets_with_home,
 };
 
 use std::collections::{HashMap, HashSet};
@@ -57,9 +57,12 @@ use crate::providers::{detect_installed_providers, AgentProvider, ProviderStatus
 use crate::pty::{PtyCommand, PtyEvent, TerminalBuffer};
 use crate::scheduler::{is_due, minute_key, validate_task, ScheduledTask};
 use crate::search::{build_visible_tree, search_files, search_text, FileMatch, TextMatch, TreeRow};
+#[cfg(test)]
+use crate::storage::load_state_from;
 use crate::storage::{
-    clamp_panel_width, default_state_path, load_state_from, save_state_to, PersistedConversation,
-    PersistedMessage, PersistedProject, PersistedState, DEFAULT_PANEL_WIDTH,
+    clamp_panel_width, default_state_path, delete_conversation_jsonl, load_state_with_jsonl,
+    save_state_incremental, PersistedConversation, PersistedMessage, PersistedProject,
+    PersistedState, DEFAULT_PANEL_WIDTH,
 };
 use crate::theme::ThemeMode;
 use crate::worktree::{create_worktree, merge_worktree, remove_worktree, WorktreeInfo};
@@ -128,6 +131,62 @@ pub fn sidebar_rename_input_id() -> text_input::Id {
 
 pub fn composer_input_id() -> text_input::Id {
     text_input::Id::new("composer-input")
+}
+
+pub fn quick_open_input_id() -> text_input::Id {
+    text_input::Id::new("quick-open-input")
+}
+
+pub fn editor_find_input_id() -> text_input::Id {
+    text_input::Id::new("editor-find-input")
+}
+
+pub fn lsp_rename_input_id() -> text_input::Id {
+    text_input::Id::new("lsp-rename-input")
+}
+
+#[cfg(not(test))]
+enum PersistJob {
+    Save {
+        path: PathBuf,
+        state: PersistedState,
+        dirty: Vec<usize>,
+    },
+    Delete {
+        path: PathBuf,
+        conv_id: usize,
+    },
+}
+
+#[cfg(not(test))]
+fn enqueue_persist_job(job: PersistJob) -> Result<(), PersistJob> {
+    static TX: std::sync::OnceLock<Option<std::sync::mpsc::Sender<PersistJob>>> =
+        std::sync::OnceLock::new();
+    let opt_tx = TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<PersistJob>();
+        std::thread::Builder::new()
+            .name("tucano-persist".into())
+            .spawn(move || {
+                while let Ok(job) = rx.recv() {
+                    match job {
+                        PersistJob::Save { path, state, dirty } => {
+                            if let Err(e) = save_state_incremental(&path, &state, &dirty) {
+                                eprintln!("Tucano: falha ao salvar estado: {}", e);
+                            }
+                        }
+                        PersistJob::Delete { path, conv_id } => {
+                            delete_conversation_jsonl(&path, conv_id);
+                        }
+                    }
+                }
+            })
+            .ok()
+            .map(|_| tx)
+    });
+    let Some(tx) = opt_tx else {
+        return Err(job);
+    };
+    tx.send(job).map_err(|e| e.0)
 }
 
 #[cfg(target_os = "windows")]
@@ -272,6 +331,7 @@ pub struct CustomizationItem {
 }
 
 #[derive(Debug, Clone)]
+#[allow(clippy::enum_variant_names)]
 pub enum Message {
     ToggleTheme,
     ToggleSidebar,
@@ -280,6 +340,7 @@ pub enum Message {
     PanelResizeStart,
     PanelResizeMove(f32),
     PanelResizeEnd,
+    WindowResized(f32, f32),
     ToggleOverview,
     ToggleSearch,
     SetPage(Page),
@@ -328,6 +389,7 @@ pub enum Message {
     RemoveComposerImage(usize),
     RemoveComposerMention(usize),
     SelectMentionItem(usize),
+    MentionSearchLoaded(u64, String, Vec<FileMatch>),
     SelectSlashItem(usize),
     ToggleMode,
     SendPrompt,
@@ -560,6 +622,7 @@ pub struct TucanoApp {
     pub mention_menu_open: bool,
     pub mention_results: Vec<MentionItem>,
     pub mention_selected: usize,
+    mention_search_gen: u64,
     pub slash_menu_open: bool,
     pub slash_results: Vec<SlashItem>,
     pub slash_selected: usize,
@@ -603,6 +666,7 @@ pub struct TucanoApp {
     pub editor_find_open: bool,
     pub editor_find_query: String,
     pub editor_find_index: usize,
+    editor_find_cache: Vec<usize>,
     pub text_search_open: bool,
     pub text_search_query: String,
     pub text_search_results: Vec<TextMatch>,
@@ -702,6 +766,8 @@ pub struct TucanoApp {
     pub copied_msg_id: Option<usize>,
 
     state_path: PathBuf,
+    dirty_conv_ids: HashSet<usize>,
+    window_size: (f32, f32),
     next_id: usize,
 }
 
@@ -951,6 +1017,7 @@ impl TucanoApp {
             mention_menu_open: false,
             mention_results: Vec::new(),
             mention_selected: 0,
+            mention_search_gen: 0,
             slash_menu_open: false,
             slash_results: Vec::new(),
             slash_selected: 0,
@@ -993,6 +1060,7 @@ impl TucanoApp {
             editor_find_open: false,
             editor_find_query: String::new(),
             editor_find_index: 0,
+            editor_find_cache: Vec::new(),
             text_search_open: false,
             text_search_query: String::new(),
             text_search_results: Vec::new(),
@@ -1073,6 +1141,8 @@ impl TucanoApp {
             git_commit_diff: None,
             copied_msg_id: None,
             state_path,
+            dirty_conv_ids: HashSet::new(),
+            window_size: (1280.0, 800.0),
             next_id,
         };
 
@@ -1087,6 +1157,17 @@ impl TucanoApp {
         (app, task)
     }
 
+    pub fn has_any_popup_open(&self) -> bool {
+        if self.quick_open {
+            return true;
+        }
+        self.page == Page::Conversation
+            && !self.overview_open
+            && !self.model_picker_open
+            && self.confirm_close_tab.is_none()
+            && (self.mention_menu_open || self.slash_menu_open)
+    }
+
     pub fn subscription(&self) -> Subscription<Message> {
         let pulse = if self.has_any_running_conv() {
             iced::time::every(std::time::Duration::from_millis(450))
@@ -1094,14 +1175,22 @@ impl TucanoApp {
         } else {
             Subscription::none()
         };
+        let shortcut_handler: fn(iced::keyboard::Key, iced::keyboard::Modifiers) -> Option<Message> =
+            if self.has_any_popup_open() {
+                handle_shortcut
+            } else {
+                handle_shortcut_base
+            };
         let mut subs = vec![
             crate::acp::subscription().map(Message::Acp),
             crate::pty::subscription().map(Message::Pty),
             crate::lsp::subscription().map(Message::Lsp),
             crate::control::subscription().map(Message::Control),
             iced::time::every(std::time::Duration::from_secs(30)).map(|_| Message::SchedulerTick),
+            iced::window::resize_events()
+                .map(|(_id, size)| Message::WindowResized(size.width, size.height)),
             pulse,
-            keyboard::on_key_press(handle_shortcut),
+            keyboard::on_key_press(shortcut_handler),
         ];
         if self.panel_dragging || self.panel_splitter_hovered {
             subs.push(iced::event::listen_with(handle_panel_drag_event));
@@ -1324,11 +1413,32 @@ impl TucanoApp {
     }
 
 
+    fn compute_pty_size(&self) -> (u16, u16) {
+        let usable_w = (self.panel_width - 28.0).max(200.0);
+        let usable_h = (self.window_size.1 - 190.0).max(160.0);
+        let cols = (usable_w / 7.5).floor().clamp(40.0, 300.0) as u16;
+        let rows = (usable_h / 18.0).floor().clamp(12.0, 120.0) as u16;
+        (cols, rows)
+    }
+
+    fn send_pty_resize_for_active(&self) {
+        let Some(tx) = &self.pty_tx else {
+            return;
+        };
+        let key = self.active_pty_key();
+        if !self.pty_spawned.contains(&key) {
+            return;
+        }
+        let (cols, rows) = self.compute_pty_size();
+        let _ = tx.send(PtyCommand::Resize { key, cols, rows });
+    }
+
     fn ensure_pty_for_active(&mut self) {
         let key = self.ensure_default_terminal_tab();
         if self.pty_spawned.contains(&key) {
             return;
         }
+        let (cols, rows) = self.compute_pty_size();
         if let Some(tx) = self.pty_tx.clone() {
             let cwd = self.active_cwd();
             self.pty_spawned.insert(key.clone());
@@ -1337,13 +1447,35 @@ impl TucanoApp {
             let _ = tx.send(PtyCommand::Spawn {
                 key,
                 cwd,
-                cols: 100,
-                rows: 30,
+                cols,
+                rows,
             });
         }
     }
 
-    fn persist_state(&mut self) {
+    pub(super) fn mark_conv_dirty(&mut self, conv_id: usize) {
+        self.dirty_conv_ids.insert(conv_id);
+    }
+
+    fn delete_conv_journal(&self, conv_id: usize) {
+        #[cfg(test)]
+        {
+            delete_conversation_jsonl(&self.state_path, conv_id);
+        }
+        #[cfg(not(test))]
+        {
+            if let Err(PersistJob::Delete { path, conv_id }) =
+                enqueue_persist_job(PersistJob::Delete {
+                    path: self.state_path.clone(),
+                    conv_id,
+                })
+            {
+                delete_conversation_jsonl(&path, conv_id);
+            }
+        }
+    }
+
+    fn build_persisted_state(&self) -> PersistedState {
         let theme_mode = match self.theme_mode {
             ThemeMode::Dark => "dark",
             ThemeMode::Light => "light",
@@ -1360,7 +1492,7 @@ impl TucanoApp {
             self.preferred_effort.clone()
         };
 
-        let state = PersistedState {
+        PersistedState {
             version: 2,
             theme_mode,
             mode: self.mode.acp_id().to_string(),
@@ -1415,10 +1547,30 @@ impl TucanoApp {
                 })
                 .collect(),
             active_conversation_id: self.active_conversation_id,
-        };
+        }
+    }
 
-        if let Err(e) = save_state_to(&self.state_path, &state) {
-            self.composer_notice = Some(format!("Falha ao salvar estado: {}", e));
+    fn persist_state(&mut self) {
+        let state = self.build_persisted_state();
+        let dirty: Vec<usize> = self.dirty_conv_ids.drain().collect();
+        let path = self.state_path.clone();
+
+        #[cfg(test)]
+        {
+            if let Err(e) = save_state_incremental(&path, &state, &dirty) {
+                self.composer_notice = Some(format!("Falha ao salvar estado: {}", e));
+            }
+        }
+
+        #[cfg(not(test))]
+        {
+            if let Err(PersistJob::Save { path, state, dirty }) =
+                enqueue_persist_job(PersistJob::Save { path, state, dirty })
+            {
+                if let Err(e) = save_state_incremental(&path, &state, &dirty) {
+                    self.composer_notice = Some(format!("Falha ao salvar estado: {}", e));
+                }
+            }
         }
     }
 
@@ -1765,8 +1917,17 @@ impl TucanoApp {
                     self.panel_dragging = false;
                     self.panel_drag_start_x = None;
                     if (self.panel_width - self.panel_drag_start_width).abs() >= 0.5 {
+                        if self.panel_tab == PanelTab::Terminal {
+                            self.send_pty_resize_for_active();
+                        }
                         self.persist_state();
                     }
+                }
+            }
+            Message::WindowResized(w, h) => {
+                self.window_size = (w, h);
+                if self.panel_open && self.panel_tab == PanelTab::Terminal {
+                    self.send_pty_resize_for_active();
                 }
             }
             Message::ToggleOverview => {
@@ -1948,6 +2109,7 @@ impl TucanoApp {
                 };
                 self.conversations.insert(0, forked);
                 self.active_conversation_id = new_conv_id;
+                self.mark_conv_dirty(new_conv_id);
                 self.push_nav(new_conv_id);
                 self.page = Page::Conversation;
                 self.copied_msg_id = None;
@@ -2036,10 +2198,12 @@ impl TucanoApp {
                 }
                 self.runtimes.remove(&conv_id);
                 self.cancel_deadlines.remove(&conv_id);
+                self.dirty_conv_ids.remove(&conv_id);
+                self.delete_conv_journal(conv_id);
 
                 if self.conversations.len() <= 1 {
                     let now = Local::now();
-                    if let Some(c) = self.conversations.first_mut() {
+                    let reset_id = if let Some(c) = self.conversations.first_mut() {
                         c.messages.clear();
                         c.artifacts.clear();
                         c.active_artifact = None;
@@ -2052,6 +2216,12 @@ impl TucanoApp {
                         c.pinned = false;
                         self.active_conversation_id = c.id;
                         self.active_project_id = c.project_id;
+                        Some(c.id)
+                    } else {
+                        None
+                    };
+                    if let Some(rid) = reset_id {
+                        self.mark_conv_dirty(rid);
                     }
                     self.confirm_discard_file = None;
                     self.active_comment_target = None;
@@ -2162,6 +2332,7 @@ impl TucanoApp {
                         active_artifact: None,
                     };
                     self.conversations.insert(0, conv);
+                    self.mark_conv_dirty(conv_id);
                     self.worktree_notice = Some(format!("Worktree criado: {}", info.branch));
                     return self.switch_to_conversation(conv_id, true);
                 }
@@ -2234,6 +2405,7 @@ impl TucanoApp {
                     self.current_dir = self.active_cwd();
                     self.expanded_dirs.clear();
                     self.rebuild_tree();
+                    self.mark_conv_dirty(conv_id);
                     self.persist_state();
                     if conv_id == self.active_conversation_id {
                         self.ensure_session_for_active();
@@ -2256,6 +2428,7 @@ impl TucanoApp {
             Message::TogglePinConversation(conv_id) => {
                 if let Some(conv) = self.conversations.iter_mut().find(|c| c.id == conv_id) {
                     conv.pinned = !conv.pinned;
+                    self.mark_conv_dirty(conv_id);
                     self.persist_state();
                 }
             }
@@ -2287,6 +2460,7 @@ impl TucanoApp {
                         if let Some(conv) = self.conversations.iter_mut().find(|c| c.id == conv_id)
                         {
                             conv.title = trimmed;
+                            self.mark_conv_dirty(conv_id);
                             self.persist_state();
                         }
                     }
@@ -2345,6 +2519,7 @@ impl TucanoApp {
                                 }
                                 conv.updated_at = Some(Local::now().timestamp());
                             }
+                            self.dirty_conv_ids.insert(cid);
                             released_any = true;
                         }
                     }
@@ -2358,7 +2533,7 @@ impl TucanoApp {
             Message::ComposerChanged(v) => {
                 self.composer_input = v;
                 self.composer_notice = None;
-                self.refresh_composer_popups();
+                return self.refresh_composer_popups();
             }
             Message::ToggleContextMenu => {
                 let next = !self.context_menu_open;
@@ -2399,23 +2574,25 @@ impl TucanoApp {
                     }
                     self.composer_input.push('@');
                 }
-                self.refresh_composer_popups();
-                return text_input::focus(composer_input_id());
+                let popup_task = self.refresh_composer_popups();
+                return Task::batch([popup_task, text_input::focus(composer_input_id())]);
             }
             Message::TriggerComposerActions => {
                 self.context_menu_open = false;
-                if self.composer_input.trim().is_empty() {
+                let popup_task = if self.composer_input.trim().is_empty() {
                     self.composer_input = "/".into();
-                    self.refresh_composer_popups();
+                    self.refresh_composer_popups()
                 } else if self.composer_input.starts_with('/') && !self.composer_input.contains(' ') {
-                    self.refresh_composer_popups();
+                    self.refresh_composer_popups()
                 } else {
                     self.slash_results = SLASH_COMMANDS.to_vec();
                     self.slash_menu_open = !self.slash_results.is_empty();
                     self.slash_selected = 0;
                     self.mention_menu_open = false;
-                }
-                return text_input::focus(composer_input_id());
+                    self.mention_search_gen = self.mention_search_gen.wrapping_add(1);
+                    Task::none()
+                };
+                return Task::batch([popup_task, text_input::focus(composer_input_id())]);
             }
             Message::ContextActionBrowser => {
                 self.context_menu_open = false;
@@ -2488,6 +2665,35 @@ impl TucanoApp {
             }
             Message::SelectMentionItem(idx) => {
                 self.apply_mention_selection(idx);
+            }
+            Message::MentionSearchLoaded(gen, query, files) => {
+                if self.mention_search_gen != gen {
+                    return Task::none();
+                }
+                let still_active = self
+                    .composer_input
+                    .split_whitespace()
+                    .last()
+                    .is_some_and(|tok| {
+                        !self.composer_input.ends_with(' ')
+                            && tok.starts_with('@')
+                            && tok[1..] == query
+                    });
+                if !still_active {
+                    return Task::none();
+                }
+                let q_low = query.to_ascii_lowercase();
+                let mut items = self.build_mention_prefix_items(&q_low);
+                for fm in files {
+                    items.push(MentionItem {
+                        label: format!("@{}", fm.rel_path),
+                        detail: "Arquivo do workspace".into(),
+                        target: MentionTarget::File(fm.path, fm.rel_path),
+                    });
+                }
+                self.mention_results = items;
+                self.mention_menu_open = !self.mention_results.is_empty();
+                self.mention_selected = 0;
             }
             Message::SelectSlashItem(idx) => {
                 return self.apply_slash_selection(idx);
@@ -2577,6 +2783,14 @@ impl TucanoApp {
                     self.model_picker_open = false;
                 } else if self.overview_open {
                     self.overview_open = false;
+                } else if self.lsp_rename_open
+                    || self.lsp_hover_text.is_some()
+                    || !self.lsp_completions.is_empty()
+                {
+                    self.lsp_rename_open = false;
+                    self.lsp_hover_text = None;
+                    self.lsp_completions.clear();
+                    self.lsp_completion_selected = 0;
                 } else {
                     self.dismiss_active_questions();
                 }
@@ -2646,6 +2860,7 @@ impl TucanoApp {
                         }
                         conv.updated_at = Some(Local::now().timestamp());
                     }
+                    self.mark_conv_dirty(cid);
                     self.persist_state();
                 } else if let Some(rt) = self.runtimes.get_mut(&cid) {
                     rt.pending_permission = None;
@@ -3026,6 +3241,9 @@ impl TucanoApp {
                         }
                     }
                 }
+                if is_edit && self.active_editor_tab == Some(tab_id) {
+                    self.refresh_editor_find_cache();
+                }
                 if let Some((lsp_root, path, version, text)) = lsp_update {
                     if let Some(kind) = kind_for_path(&path) {
                         self.send_lsp(LspCommand::DidChange {
@@ -3044,6 +3262,7 @@ impl TucanoApp {
                     self.editor_notice = None;
                     self.panel_tab = PanelTab::Editor;
                     self.panel_open = true;
+                    self.refresh_editor_find_cache();
                 }
             }
             Message::CloseEditorTab(tab_id) => {
@@ -3173,7 +3392,10 @@ impl TucanoApp {
                     self.quick_open_preview_path = None;
                     self.quick_open_preview_content = text_editor::Content::new();
                     self.quick_open_preview_note = None;
-                    return self.trigger_quick_open_search();
+                    return Task::batch([
+                        self.trigger_quick_open_search(),
+                        text_input::focus(quick_open_input_id()),
+                    ]);
                 } else {
                     self.quick_open = false;
                 }
@@ -3422,24 +3644,27 @@ impl TucanoApp {
                 if self.panel_open && self.panel_tab == PanelTab::Editor && self.active_editor_tab.is_some() {
                     self.editor_find_open = !self.editor_find_open;
                     if self.editor_find_open {
+                        self.refresh_editor_find_cache();
                         self.focus_editor_find_match();
+                        return text_input::focus(editor_find_input_id());
                     }
                 }
             }
             Message::EditorFindQueryChanged(q) => {
                 self.editor_find_query = q;
                 self.editor_find_index = 0;
+                self.refresh_editor_find_cache();
                 self.focus_editor_find_match();
             }
             Message::EditorFindNext => {
-                let count = self.editor_find_matches().len();
+                let count = self.editor_find_matches_cached().len();
                 if count > 0 {
                     self.editor_find_index = (self.editor_find_index + 1) % count;
                     self.focus_editor_find_match();
                 }
             }
             Message::EditorFindPrev => {
-                let count = self.editor_find_matches().len();
+                let count = self.editor_find_matches_cached().len();
                 if count > 0 {
                     self.editor_find_index = if self.editor_find_index == 0 {
                         count - 1
@@ -3623,6 +3848,7 @@ impl TucanoApp {
                                 }
                             }
                         }
+                        self.refresh_editor_find_cache();
                         self.editor_notice = Some(format!(
                             "Renomeado: {} edição(ões) em {} arquivo(s).",
                             total_edits, files_touched
@@ -3679,6 +3905,7 @@ impl TucanoApp {
                 }
                 self.lsp_completions.clear();
                 self.lsp_completion_selected = 0;
+                self.refresh_editor_find_cache();
             }
             Message::LspDismissPopups => {
                 self.lsp_hover_text = None;
@@ -3690,6 +3917,7 @@ impl TucanoApp {
                 if self.active_editor_lsp_pos().is_some() {
                     self.lsp_rename_open = true;
                     self.lsp_rename_input.clear();
+                    return text_input::focus(lsp_rename_input_id());
                 } else {
                     self.editor_notice = Some("LSP indisponível para renomear neste arquivo.".into());
                 }
@@ -4198,6 +4426,7 @@ impl TucanoApp {
         };
         self.conversations.insert(0, conv);
         self.active_conversation_id = id;
+        self.mark_conv_dirty(id);
         id
     }
 
@@ -4241,6 +4470,7 @@ impl TucanoApp {
         };
         self.conversations.insert(0, conv);
         self.active_conversation_id = conv_id;
+        self.mark_conv_dirty(conv_id);
         self.page = Page::Conversation;
 
         let task_mode = Mode::from_acp_id(&task_clone.mode);

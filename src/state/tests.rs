@@ -2798,3 +2798,227 @@ fn cancel_turn_timeout_releases_stuck_running_state() {
         Some("Cancelamento expirou; turno liberado localmente.")
     );
 }
+
+#[test]
+fn editor_find_matches_cached_invalidates_on_query_edit_and_tab_switch() {
+    let td = TestDir::new("editor_find_cache");
+    let file_a = td.path.join("a.rs");
+    let file_b = td.path.join("b.rs");
+    std::fs::write(&file_a, "let needle = 1;\nlet other = 2;\nlet needle2 = 3;\n").unwrap();
+    std::fs::write(&file_b, "fn ok() {}\nlet needle = 9;\n").unwrap();
+
+    let mut app = test_app(&td.path);
+    app.open_file_in_editor(file_a, None);
+    let tab_a = app.active_editor_tab.expect("tab_a");
+    app.open_file_in_editor(file_b, None);
+    let tab_b = app.active_editor_tab.expect("tab_b");
+
+    let _ = app.update(Message::EditorFindQueryChanged("needle".into()));
+    assert_eq!(app.editor_find_matches_cached(), &[2]);
+
+    // Switching tab invalidates cache
+    let _ = app.update(Message::SelectEditorTab(tab_a));
+    assert_eq!(app.editor_find_matches_cached(), &[1, 3]);
+
+    // Editing tab text invalidates cache (insert a line at top via Enter)
+    let _ = app.update(Message::EditorAction(
+        tab_a,
+        text_editor::Action::Move(text_editor::Motion::DocumentStart),
+    ));
+    let _ = app.update(Message::EditorAction(
+        tab_a,
+        text_editor::Action::Edit(text_editor::Edit::Enter),
+    ));
+    assert_eq!(app.editor_find_matches_cached(), &[2, 4]);
+
+    // Closing active tab switches back to tab_b and refreshes cache
+    app.editor_tabs[0].dirty = false;
+    let _ = app.update(Message::CloseEditorTab(tab_a));
+    assert_eq!(app.active_editor_tab, Some(tab_b));
+    assert_eq!(app.editor_find_matches_cached(), &[2]);
+}
+
+#[test]
+fn popup_escape_closes_lsp_popups_before_dismissing_pending_questions() {
+    let td = TestDir::new("escape_lsp_before_questions");
+    let mut app = test_app(&td.path);
+    app.runtimes.insert(
+        1,
+        ConvRuntime {
+            pending_questions: Some(PendingQuestions::new(
+                "tc-1".into(),
+                "sid-1".into(),
+                None,
+                vec![crate::acp::AgentQuestion {
+                    question: "Confirmar?".into(),
+                    options: vec!["Sim".into(), "Não".into()],
+                    is_multi_select: false,
+                }],
+            )),
+            ..Default::default()
+        },
+    );
+    app.lsp_rename_open = true;
+    app.lsp_hover_text = Some("fn demo()".into());
+    app.lsp_completions.push(crate::lsp::LspCompletionItem {
+        label: "demo".into(),
+        insert_text: "demo()".into(),
+        detail: None,
+    });
+
+    // First Escape clears LSP popups, keeps pending_questions intact
+    let _ = app.update(Message::PopupEscape);
+    assert!(!app.lsp_rename_open);
+    assert!(app.lsp_hover_text.is_none());
+    assert!(app.lsp_completions.is_empty());
+    assert!(app.active_runtime().and_then(|r| r.pending_questions.as_ref()).is_some());
+
+    // Second Escape dismisses pending_questions
+    let _ = app.update(Message::PopupEscape);
+    assert!(app.active_runtime().and_then(|r| r.pending_questions.as_ref()).is_none());
+}
+
+#[test]
+fn has_any_popup_open_gates_tab_and_arrow_shortcuts() {
+    let td = TestDir::new("popup_gates_keys");
+    let mut app = test_app(&td.path);
+
+    assert!(!app.has_any_popup_open());
+    assert!(handle_shortcut_base(Key::Named(Named::Tab), Modifiers::empty()).is_none());
+    assert!(handle_shortcut_base(Key::Named(Named::ArrowUp), Modifiers::empty()).is_none());
+    assert!(handle_shortcut_base(Key::Named(Named::ArrowDown), Modifiers::empty()).is_none());
+    assert!(matches!(
+        handle_shortcut_base(Key::Named(Named::Escape), Modifiers::empty()),
+        Some(Message::PopupEscape)
+    ));
+
+    // When a popup is open, handle_shortcut captures Tab/Arrows
+    app.mention_menu_open = true;
+    assert!(app.has_any_popup_open());
+    assert!(matches!(
+        handle_shortcut(Key::Named(Named::Tab), Modifiers::empty()),
+        Some(Message::PopupAccept)
+    ));
+    assert!(matches!(
+        handle_shortcut(Key::Named(Named::ArrowUp), Modifiers::empty()),
+        Some(Message::PopupUp)
+    ));
+    assert!(matches!(
+        handle_shortcut(Key::Named(Named::ArrowDown), Modifiers::empty()),
+        Some(Message::PopupDown)
+    ));
+
+    // Overlay hides mention/slash popup gating
+    app.overview_open = true;
+    assert!(!app.has_any_popup_open());
+
+    app.overview_open = false;
+    app.mention_menu_open = false;
+    app.quick_open = true;
+    assert!(app.has_any_popup_open());
+}
+
+#[test]
+fn delete_conversation_removes_jsonl_file() {
+    let td = TestDir::new("delete_conv_jsonl");
+    let mut app = test_app(&td.path);
+    app.conversations.push(Conversation {
+        id: 2,
+        project_id: 1,
+        agy_conversation_id: None,
+        worktree_path: None,
+        worktree_branch: None,
+        title: "Para excluir".into(),
+        created: Local::now(),
+        updated_at: Some(Local::now().timestamp()),
+        pinned: false,
+        messages: vec![ChatMessage {
+            id: 10,
+            role: Role::User,
+            mode: Mode::Auto,
+            text: "oi".into(),
+            attachments: Vec::new(),
+            work: None,
+            artifact_id: None,
+            created: Local::now(),
+            streaming: false,
+        }],
+        artifacts: Vec::new(),
+        active_artifact: None,
+    });
+    app.mark_conv_dirty(2);
+    app.persist_state();
+
+    let conv2_jsonl = crate::storage::conversations_dir(&app.state_path).join("2.jsonl");
+    assert!(conv2_jsonl.is_file(), "2.jsonl deve existir antes da exclusão");
+
+    let _ = app.update(Message::DeleteConversation(2));
+    assert!(!conv2_jsonl.exists(), "2.jsonl deve ser removido ao excluir conversa");
+    assert!(app.conversations.iter().all(|c| c.id != 2));
+}
+
+#[test]
+fn mention_search_loaded_ignores_stale_generation() {
+    let td = TestDir::new("mention_async_gen");
+    let mut app = test_app(&td.path);
+    app.composer_input = "@ma".into();
+    app.mention_search_gen = 5;
+
+    // Stale generation (4 != 5) is ignored
+    let _ = app.update(Message::MentionSearchLoaded(
+        4,
+        "ma".into(),
+        vec![FileMatch {
+            path: app.current_dir.join("stale.rs"),
+            rel_path: "stale.rs".into(),
+            score: 10,
+        }],
+    ));
+    assert!(app.mention_results.is_empty());
+
+    // Matching generation populates mention results
+    let _ = app.update(Message::MentionSearchLoaded(
+        5,
+        "ma".into(),
+        vec![FileMatch {
+            path: app.current_dir.join("src/main.rs"),
+            rel_path: "src/main.rs".into(),
+            score: 100,
+        }],
+    ));
+    assert!(app.mention_menu_open);
+    assert!(app.mention_results.iter().any(|m| m.label == "@src/main.rs"));
+}
+
+#[test]
+fn window_and_panel_resize_send_pty_resize() {
+    let td = TestDir::new("pty_resize_wiring");
+    let mut app = test_app(&td.path);
+    let (pty_tx, mut pty_rx) = mpsc::unbounded_channel();
+    app.pty_tx = Some(pty_tx);
+    app.panel_open = true;
+    app.panel_tab = PanelTab::Terminal;
+    let key = app.ensure_default_terminal_tab();
+    app.pty_spawned.insert(key.clone());
+
+    let _ = app.update(Message::WindowResized(1400.0, 900.0));
+    match pty_rx.try_recv() {
+        Ok(PtyCommand::Resize { key: k, cols, rows }) => {
+            assert_eq!(k, key);
+            assert!(cols >= 40 && rows >= 12);
+        }
+        other => panic!("esperava PtyCommand::Resize, recebeu {:?}", other),
+    }
+
+    app.panel_dragging = true;
+    app.panel_drag_start_width = app.panel_width;
+    app.panel_width = 720.0;
+    let _ = app.update(Message::PanelResizeEnd);
+    match pty_rx.try_recv() {
+        Ok(PtyCommand::Resize { key: k, cols, .. }) => {
+            assert_eq!(k, key);
+            assert!(cols > 80);
+        }
+        other => panic!("esperava PtyCommand::Resize após PanelResizeEnd, recebeu {:?}", other),
+    }
+}

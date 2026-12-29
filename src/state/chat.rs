@@ -4,7 +4,27 @@ use iced::Task;
 use super::*;
 
 impl TucanoApp {
-    pub(super) fn refresh_composer_popups(&mut self) {
+    pub(super) fn build_mention_prefix_items(&self, q_low: &str) -> Vec<MentionItem> {
+        let mut items = Vec::new();
+        if q_low.is_empty() || "diff".starts_with(q_low) {
+            items.push(MentionItem {
+                label: "@diff".into(),
+                detail: "Alterações Git atuais (staged + working tree)".into(),
+                target: MentionTarget::GitDiff,
+            });
+        }
+        if q_low.is_empty() || "erros".starts_with(q_low) || "lsp".starts_with(q_low) {
+            let (errs, warns) = self.total_lsp_diagnostics();
+            items.push(MentionItem {
+                label: "@erros".into(),
+                detail: format!("Diagnósticos LSP ({} erros, {} avisos)", errs, warns),
+                target: MentionTarget::LspErrors,
+            });
+        }
+        items
+    }
+
+    pub(super) fn refresh_composer_popups(&mut self) -> Task<Message> {
         let val = &self.composer_input;
         if val.starts_with('/') && !val.contains(' ') {
             let q = val.to_ascii_lowercase();
@@ -17,45 +37,56 @@ impl TucanoApp {
             self.slash_menu_open = !self.slash_results.is_empty();
             self.slash_selected = 0;
             self.mention_menu_open = false;
-            return;
+            self.mention_search_gen = self.mention_search_gen.wrapping_add(1);
+            return Task::none();
         }
         self.slash_menu_open = false;
 
         if let Some(last_tok) = val.split_whitespace().last() {
             if !val.ends_with(' ') && last_tok.starts_with('@') {
-                let q = &last_tok[1..];
+                let q = last_tok[1..].to_string();
                 let q_low = q.to_ascii_lowercase();
-                let mut items = Vec::new();
-                if q_low.is_empty() || "diff".starts_with(&q_low) {
-                    items.push(MentionItem {
-                        label: "@diff".into(),
-                        detail: "Alterações Git atuais (staged + working tree)".into(),
-                        target: MentionTarget::GitDiff,
-                    });
-                }
-                if q_low.is_empty() || "erros".starts_with(&q_low) || "lsp".starts_with(&q_low) {
-                    let (errs, warns) = self.total_lsp_diagnostics();
-                    items.push(MentionItem {
-                        label: "@erros".into(),
-                        detail: format!("Diagnósticos LSP ({} erros, {} avisos)", errs, warns),
-                        target: MentionTarget::LspErrors,
-                    });
-                }
                 let root = self.active_cwd();
-                for fm in search_files(&root, q, 8) {
-                    items.push(MentionItem {
-                        label: format!("@{}", fm.rel_path),
-                        detail: "Arquivo do workspace".into(),
-                        target: MentionTarget::File(fm.path, fm.rel_path),
-                    });
+
+                #[cfg(test)]
+                {
+                    let mut items = self.build_mention_prefix_items(&q_low);
+                    for fm in search_files(&root, &q, 8) {
+                        items.push(MentionItem {
+                            label: format!("@{}", fm.rel_path),
+                            detail: "Arquivo do workspace".into(),
+                            target: MentionTarget::File(fm.path, fm.rel_path),
+                        });
+                    }
+                    self.mention_results = items;
+                    self.mention_menu_open = !self.mention_results.is_empty();
+                    self.mention_selected = 0;
+                    return Task::none();
                 }
-                self.mention_results = items;
-                self.mention_menu_open = !self.mention_results.is_empty();
-                self.mention_selected = 0;
-                return;
+
+                #[cfg(not(test))]
+                {
+                    let items = self.build_mention_prefix_items(&q_low);
+                    self.mention_results = items;
+                    self.mention_menu_open = !self.mention_results.is_empty();
+                    self.mention_selected = 0;
+                    self.mention_search_gen = self.mention_search_gen.wrapping_add(1);
+                    let gen = self.mention_search_gen;
+                    let q_task = q.clone();
+                    return Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || search_files(&root, &q_task, 8))
+                                .await
+                                .unwrap_or_default()
+                        },
+                        move |res| Message::MentionSearchLoaded(gen, q.clone(), res),
+                    );
+                }
             }
         }
         self.mention_menu_open = false;
+        self.mention_search_gen = self.mention_search_gen.wrapping_add(1);
+        Task::none()
     }
 
     pub(super) fn apply_mention_selection(&mut self, idx: usize) {
@@ -158,18 +189,7 @@ impl TucanoApp {
                     });
                 }
                 MentionTarget::GitDiff => {
-                    let mut cmd = std::process::Command::new("git");
-                    cmd.args(["diff", "HEAD"]).current_dir(&root);
-                    #[cfg(target_os = "windows")]
-                    {
-                        use std::os::windows::process::CommandExt;
-                        cmd.creation_flags(CREATE_NO_WINDOW);
-                    }
-                    let text = cmd
-                        .output()
-                        .ok()
-                        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-                        .unwrap_or_default();
+                    let text = run_git_diff_bounded(&root, Duration::from_secs(5));
                     if !text.trim().is_empty() {
                         let capped = text.chars().take(64 * 1024).collect();
                         resources.push(PromptResource {
@@ -296,6 +316,7 @@ impl TucanoApp {
                     rt.dismissed_question_msg_id = None;
                 }
                 if persist {
+                    self.mark_conv_dirty(conv_id);
                     self.persist_state();
                 }
                 self.ensure_session_for_conv(conv_id);
@@ -537,6 +558,7 @@ impl TucanoApp {
             }
         }
         if persist {
+            self.mark_conv_dirty(conv_id);
             self.persist_state();
         }
 
@@ -671,9 +693,11 @@ impl TucanoApp {
             conv.updated_at = Some(now.timestamp());
         }
 
+        let cid = self.active_conversation_id;
         self.panel_open = true;
         self.panel_tab = PanelTab::Summary;
         self.rebuild_tree();
+        self.mark_conv_dirty(cid);
         self.persist_state();
         self.trigger_review_refresh()
     }

@@ -2,10 +2,151 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const IGNORED_DIRS: &[&str] = &["target", ".git", "node_modules", ".next", "dist"];
+const IGNORED_DIRS: &[&str] = &[
+    "target",
+    ".git",
+    "node_modules",
+    ".next",
+    "dist",
+    ".venv",
+    "__pycache__",
+    "build",
+    "out",
+    "vendor",
+];
 const MAX_TEXT_FILE_BYTES: u64 = 512 * 1024;
 const BINARY_SNIFF_BYTES: usize = 512;
 const MAX_LINE_CHARS: usize = 120;
+
+#[derive(Default)]
+struct IgnoreRules {
+    bare_dirs: HashSet<String>,
+    bare_names: HashSet<String>,
+    dir_globs: Vec<String>,
+    name_globs: Vec<String>,
+    path_rules: Vec<(bool, String)>,
+}
+
+impl IgnoreRules {
+    fn from_root(root: &Path) -> Self {
+        let mut rules = Self::default();
+        let Ok(raw) = fs::read_to_string(root.join(".gitignore")) else {
+            return rules;
+        };
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('!') {
+                continue;
+            }
+            let normalized = trimmed.replace('\\', "/");
+            let dir_only = normalized.ends_with('/');
+            let pat = normalized.trim_end_matches('/');
+            if pat.is_empty() {
+                continue;
+            }
+            let anchored = pat.starts_with('/') || pat.contains('/');
+            let pat_low = pat.trim_start_matches('/').to_lowercase();
+            if pat_low.is_empty() {
+                continue;
+            }
+            if anchored {
+                rules.path_rules.push((dir_only, pat_low));
+            } else {
+                let is_glob = pat_low.contains('*') || pat_low.contains('?');
+                if dir_only {
+                    if is_glob {
+                        rules.dir_globs.push(pat_low);
+                    } else {
+                        rules.bare_dirs.insert(pat_low);
+                    }
+                } else if is_glob {
+                    rules.name_globs.push(pat_low);
+                } else {
+                    rules.bare_names.insert(pat_low);
+                }
+            }
+        }
+        rules
+    }
+
+    fn is_ignored(&self, name: &str, rel_path: &str, is_dir: bool) -> bool {
+        if is_dir && is_ignored_dir(name) {
+            return true;
+        }
+        let name_low = name.to_lowercase();
+        if self.bare_names.contains(&name_low) {
+            return true;
+        }
+        if is_dir && self.bare_dirs.contains(&name_low) {
+            return true;
+        }
+        if self
+            .name_globs
+            .iter()
+            .any(|g| simple_glob_match(g, &name_low))
+        {
+            return true;
+        }
+        if is_dir
+            && self
+                .dir_globs
+                .iter()
+                .any(|g| simple_glob_match(g, &name_low))
+        {
+            return true;
+        }
+        if !self.path_rules.is_empty() {
+            let rel_low = rel_path.to_lowercase();
+            for (dir_only, pat) in &self.path_rules {
+                if *dir_only && !is_dir {
+                    continue;
+                }
+                if rel_low == *pat || simple_glob_match(pat, &rel_low) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
+fn simple_glob_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star_pi: Option<usize> = None;
+    let mut star_ti = 0usize;
+
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_pi = Some(pi);
+            pi += 1;
+            star_ti = ti;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_ti += 1;
+            ti = star_ti;
+        } else {
+            return false;
+        }
+    }
+
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn is_likely_binary(path: &Path) -> std::io::Result<bool> {
+    use std::io::Read as _;
+    let mut file = fs::File::open(path)?;
+    let mut buf = [0u8; BINARY_SNIFF_BYTES];
+    let n = file.read(&mut buf)?;
+    Ok(buf[..n].contains(&0u8))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TreeRow {
@@ -45,14 +186,17 @@ pub fn build_visible_tree(
     if max_entries == 0 || !root.is_dir() {
         return rows;
     }
-    collect_tree_rows(root, 0, expanded, max_entries, &mut rows);
+    let ignore = IgnoreRules::from_root(root);
+    collect_tree_rows(root, "", 0, expanded, &ignore, max_entries, &mut rows);
     rows
 }
 
 fn collect_tree_rows(
     dir: &Path,
+    prefix: &str,
     depth: usize,
     expanded: &HashSet<PathBuf>,
+    ignore: &IgnoreRules,
     max_entries: usize,
     rows: &mut Vec<TreeRow>,
 ) {
@@ -64,7 +208,7 @@ fn collect_tree_rows(
         return;
     };
 
-    let mut entries: Vec<(String, PathBuf, bool, u64)> = Vec::new();
+    let mut entries: Vec<(String, String, PathBuf, bool, u64)> = Vec::new();
     for entry in read_dir.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -75,7 +219,12 @@ fn collect_tree_rows(
             continue;
         }
         let is_dir = file_type.is_dir();
-        if is_dir && is_ignored_dir(&name) {
+        let rel = if prefix.is_empty() {
+            name.clone()
+        } else {
+            format!("{prefix}/{name}")
+        };
+        if ignore.is_ignored(&name, &rel, is_dir) {
             continue;
         }
         let size = if is_dir {
@@ -83,16 +232,16 @@ fn collect_tree_rows(
         } else {
             entry.metadata().map(|m| m.len()).unwrap_or(0)
         };
-        entries.push((name, path, is_dir, size));
+        entries.push((name, rel, path, is_dir, size));
     }
 
     entries.sort_by(|a, b| {
-        b.2.cmp(&a.2)
+        b.3.cmp(&a.3)
             .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
             .then_with(|| a.0.cmp(&b.0))
     });
 
-    for (name, path, is_dir, size) in entries {
+    for (name, rel, path, is_dir, size) in entries {
         if rows.len() >= max_entries {
             break;
         }
@@ -106,7 +255,7 @@ fn collect_tree_rows(
             size,
         });
         if is_expanded {
-            collect_tree_rows(&path, depth + 1, expanded, max_entries, rows);
+            collect_tree_rows(&path, &rel, depth + 1, expanded, ignore, max_entries, rows);
         }
     }
 }
@@ -116,9 +265,10 @@ pub fn search_files(root: &Path, query: &str, limit: usize) -> Vec<FileMatch> {
         return Vec::new();
     }
 
-    let q = query.trim().to_lowercase();
+    let q = query.trim().replace('\\', "/").to_lowercase();
+    let ignore = IgnoreRules::from_root(root);
     let mut files = Vec::new();
-    collect_files(root, "", &mut files);
+    collect_files(root, "", &ignore, &mut files);
 
     if q.is_empty() {
         files.sort_by(|a, b| a.1.cmp(&b.1));
@@ -151,18 +301,19 @@ pub fn search_files(root: &Path, query: &str, limit: usize) -> Vec<FileMatch> {
 }
 
 fn score_file_match(rel_path: &str, query_lower: &str) -> Option<i32> {
+    let query_norm = query_lower.replace('\\', "/");
     let rel_lower = rel_path.to_lowercase();
-    if !rel_lower.contains(query_lower) {
+    if !rel_lower.contains(&query_norm) {
         return None;
     }
 
     let file_name = rel_lower.rsplit('/').next().unwrap_or(&rel_lower);
     let mut score = 50;
-    if file_name == query_lower {
+    if file_name == query_norm {
         score += 1000;
-    } else if file_name.starts_with(query_lower) {
+    } else if file_name.starts_with(&query_norm) {
         score += 500;
-    } else if file_name.contains(query_lower) {
+    } else if file_name.contains(&query_norm) {
         score += 200;
     }
 
@@ -176,8 +327,9 @@ pub fn search_text(root: &Path, query: &str, limit: usize) -> Vec<TextMatch> {
         return Vec::new();
     }
 
+    let ignore = IgnoreRules::from_root(root);
     let mut files = Vec::new();
-    collect_files(root, "", &mut files);
+    collect_files(root, "", &ignore, &mut files);
     files.sort_by(|a, b| a.1.cmp(&b.1));
 
     let mut matches = Vec::new();
@@ -191,13 +343,12 @@ pub fn search_text(root: &Path, query: &str, limit: usize) -> Vec<TextMatch> {
         if !meta.is_file() || meta.len() > MAX_TEXT_FILE_BYTES {
             continue;
         }
+        if is_likely_binary(&path).unwrap_or(true) {
+            continue;
+        }
         let Ok(bytes) = fs::read(&path) else {
             continue;
         };
-        let sniff_len = bytes.len().min(BINARY_SNIFF_BYTES);
-        if bytes[..sniff_len].contains(&0u8) {
-            continue;
-        }
 
         let content = String::from_utf8_lossy(&bytes);
         for (idx, line) in content.lines().enumerate() {
@@ -218,7 +369,12 @@ pub fn search_text(root: &Path, query: &str, limit: usize) -> Vec<TextMatch> {
     matches
 }
 
-fn collect_files(dir: &Path, prefix: &str, out: &mut Vec<(PathBuf, String)>) {
+fn collect_files(
+    dir: &Path,
+    prefix: &str,
+    ignore: &IgnoreRules,
+    out: &mut Vec<(PathBuf, String)>,
+) {
     let Ok(read_dir) = fs::read_dir(dir) else {
         return;
     };
@@ -237,11 +393,12 @@ fn collect_files(dir: &Path, prefix: &str, out: &mut Vec<(PathBuf, String)>) {
         } else {
             format!("{prefix}/{name}")
         };
-        if file_type.is_dir() {
-            if is_ignored_dir(&name) {
-                continue;
-            }
-            collect_files(&path, &rel, out);
+        let is_dir = file_type.is_dir();
+        if ignore.is_ignored(&name, &rel, is_dir) {
+            continue;
+        }
+        if is_dir {
+            collect_files(&path, &rel, ignore, out);
         } else if file_type.is_file() {
             out.push((path, rel));
         }
@@ -419,5 +576,64 @@ mod tests {
         // Limit is respected.
         let limited = search_text(&tmp.path, "needle", 2);
         assert_eq!(limited.len(), 2);
+    }
+
+    #[test]
+    fn gitignore_filters_dirs_globs_and_names_plus_extra_defaults() {
+        let tmp = TempDir::new("gitignore");
+        tmp.write(
+            ".gitignore",
+            b"# comentario\nlogs/\n*.log\nsecret.txt\n/onlyroot.txt\n",
+        );
+        tmp.write("src/main.rs", b"fn main() {}\n");
+        tmp.write("logs/app.txt", b"log\n");
+        tmp.write("src/debug.log", b"log\n");
+        tmp.write("secret.txt", b"shh\n");
+        tmp.write("src/secret.txt", b"shh\n");
+        tmp.write("onlyroot.txt", b"ignored\n");
+        tmp.write("src/onlyroot.txt", b"kept\n");
+        tmp.write(".venv/lib/site.py", b"x\n");
+        tmp.write("__pycache__/mod.pyc", b"x\n");
+        tmp.write("build/out.o", b"x\n");
+        tmp.write("out/app.js", b"x\n");
+        tmp.write("vendor/pkg.go", b"x\n");
+
+        let files = search_files(&tmp.path, "", 50);
+        let rels: Vec<&str> = files.iter().map(|m| m.rel_path.as_str()).collect();
+        assert_eq!(rels, vec![".gitignore", "src/main.rs", "src/onlyroot.txt"]);
+
+        let tree = build_visible_tree(&tmp.path, &HashSet::new(), 50);
+        let names: Vec<&str> = tree.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, vec!["src", ".gitignore"]);
+    }
+
+    #[test]
+    fn search_text_skips_binary_files_via_header_sniff() {
+        let tmp = TempDir::new("binary_sniff");
+        let text_path = tmp.write("ok.txt", b"needle in text\n");
+        let mut bin = vec![b'x'; 200];
+        bin[..6].copy_from_slice(b"needle");
+        bin[100] = 0;
+        let bin_path = tmp.write("blob.bin", &bin);
+        let empty_path = tmp.write("empty.txt", b"");
+
+        assert!(is_likely_binary(&bin_path).unwrap());
+        assert!(!is_likely_binary(&text_path).unwrap());
+        assert!(!is_likely_binary(&empty_path).unwrap());
+
+        let matches = search_text(&tmp.path, "needle", 10);
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].rel_path, "ok.txt");
+    }
+
+    #[test]
+    fn search_files_normalizes_backslash_queries() {
+        let tmp = TempDir::new("backslash");
+        tmp.write("src/main.rs", b"fn main() {}\n");
+        tmp.write("src/lib.rs", b"pub fn lib() {}\n");
+
+        let matches = search_files(&tmp.path, r"src\main.rs", 10);
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].rel_path, "src/main.rs");
     }
 }

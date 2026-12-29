@@ -5,7 +5,6 @@ use super::*;
 
 fn is_local_ui_slash_command(prompt: &str) -> bool {
     let cmd = prompt
-        .trim()
         .split_whitespace()
         .next()
         .unwrap_or("")
@@ -149,6 +148,7 @@ impl TucanoApp {
                 }
                 if changed {
                     conv.updated_at = Some(Local::now().timestamp());
+                    self.dirty_conv_ids.insert(cid);
                 }
             }
         }
@@ -238,6 +238,7 @@ impl TucanoApp {
                         }
                     }
                 }
+                self.mark_conv_dirty(boot.conv_id);
                 self.persist_state();
                 let queued = self
                     .runtimes
@@ -260,6 +261,7 @@ impl TucanoApp {
                 if let Some(conv) = self.conversations.iter_mut().find(|c| c.id == new_conv_id) {
                     conv.agy_conversation_id = Some(session_id);
                 }
+                self.mark_conv_dirty(new_conv_id);
                 self.persist_state();
             }
             AcpEvent::TextDelta { session_id, text } => {
@@ -502,6 +504,7 @@ impl TucanoApp {
                     if let Some(conv) = self.conversations.iter_mut().find(|c| c.id == cid) {
                         conv.updated_at = Some(Local::now().timestamp());
                     }
+                    self.mark_conv_dirty(cid);
                     next
                 } else {
                     None

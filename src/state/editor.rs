@@ -84,6 +84,7 @@ impl TucanoApp {
             self.page = Page::Conversation;
             self.panel_open = true;
             self.panel_tab = PanelTab::Editor;
+            self.refresh_editor_find_cache();
             return;
         }
 
@@ -145,6 +146,7 @@ impl TucanoApp {
                 self.page = Page::Conversation;
                 self.panel_open = true;
                 self.panel_tab = PanelTab::Editor;
+                self.refresh_editor_find_cache();
 
                 if self.lsp_enabled {
                     if let Some(kind) = lsp_kind {
@@ -185,6 +187,7 @@ impl TucanoApp {
                     let next_idx = pos.min(self.editor_tabs.len() - 1);
                     Some(self.editor_tabs[next_idx].id)
                 };
+                self.refresh_editor_find_cache();
             }
             self.editor_notice = None;
         }
@@ -291,15 +294,25 @@ impl TucanoApp {
         lines
     }
 
+    pub fn editor_find_matches_cached(&self) -> &[usize] {
+        &self.editor_find_cache
+    }
+
+    pub(super) fn refresh_editor_find_cache(&mut self) {
+        self.editor_find_cache = self.editor_find_matches();
+    }
+
     pub(super) fn focus_editor_find_match(&mut self) {
-        let matches = self.editor_find_matches();
-        if matches.is_empty() {
+        if self.editor_find_cache.is_empty() && !self.editor_find_query.trim().is_empty() {
+            self.refresh_editor_find_cache();
+        }
+        if self.editor_find_cache.is_empty() {
             self.editor_find_index = 0;
             return;
         }
-        let idx = self.editor_find_index % matches.len();
+        let idx = self.editor_find_index % self.editor_find_cache.len();
         self.editor_find_index = idx;
-        let line_no = matches[idx];
+        let line_no = self.editor_find_cache[idx];
         if let Some(active_id) = self.active_editor_tab {
             if let Some(tab) = self.editor_tabs.iter_mut().find(|t| t.id == active_id) {
                 move_cursor_to_line(&mut tab.content, line_no);
