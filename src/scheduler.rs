@@ -37,6 +37,8 @@ struct CronSchedule {
     days: [bool; 32],
     months: [bool; 13],
     weekdays: [bool; 7],
+    dom_restricted: bool,
+    dow_restricted: bool,
 }
 
 fn parse_field(field: &str, min: u32, max: u32, normalize_sunday: bool) -> Result<Vec<u32>, String> {
@@ -50,7 +52,7 @@ fn parse_field(field: &str, min: u32, max: u32, normalize_sunday: bool) -> Resul
         if part.is_empty() {
             return Err(format!("Lista cron inválida em '{}'.", field));
         }
-        let (range_part, step) = if let Some((lhs, rhs)) = part.split_once('/') {
+        let (range_part, step, has_step) = if let Some((lhs, rhs)) = part.split_once('/') {
             let s: u32 = rhs
                 .trim()
                 .parse()
@@ -58,11 +60,12 @@ fn parse_field(field: &str, min: u32, max: u32, normalize_sunday: bool) -> Resul
             if s == 0 {
                 return Err("Passo cron não pode ser zero.".into());
             }
-            (lhs.trim(), s)
+            (lhs.trim(), s, true)
         } else {
-            (part, 1)
+            (part, 1, false)
         };
 
+        let max_allowed = if normalize_sunday { 7 } else { max };
         let (start, end) = if range_part == "*" {
             (min, max)
         } else if let Some((a, b)) = range_part.split_once('-') {
@@ -82,11 +85,25 @@ fn parse_field(field: &str, min: u32, max: u32, normalize_sunday: bool) -> Resul
             let single: u32 = range_part
                 .parse()
                 .map_err(|_| format!("Valor cron inválido '{}'.", range_part))?;
-            (single, single)
+            if has_step {
+                if single > max_allowed {
+                    return Err(format!(
+                        "Valor '{}' fora do intervalo permitido ({}-{}).",
+                        range_part, min, max_allowed
+                    ));
+                }
+                let step_end = if normalize_sunday && single == 7 {
+                    7
+                } else {
+                    max
+                };
+                (single, step_end)
+            } else {
+                (single, single)
+            }
         };
 
-        let max_allowed = if normalize_sunday { 7 } else { max };
-        if start < min || end > max_allowed {
+        if start < min || end > max_allowed || start > max_allowed {
             return Err(format!(
                 "Valor '{}' fora do intervalo permitido ({}-{}).",
                 range_part, min, max_allowed
@@ -120,6 +137,8 @@ fn parse_cron(expr: &str) -> Result<CronSchedule, String> {
         days: [false; 32],
         months: [false; 13],
         weekdays: [false; 7],
+        dom_restricted: parts[2].trim() != "*",
+        dow_restricted: parts[4].trim() != "*",
     };
 
     for m in parse_field(parts[0], 0, 59, false)? {
@@ -141,6 +160,16 @@ fn parse_cron(expr: &str) -> Result<CronSchedule, String> {
 }
 
 impl CronSchedule {
+    fn matches_day(&self, day: usize, dow: usize) -> bool {
+        let dom_ok = self.days[day];
+        let dow_ok = self.weekdays[dow];
+        if self.dom_restricted && self.dow_restricted {
+            dom_ok || dow_ok
+        } else {
+            dom_ok && dow_ok
+        }
+    }
+
     fn matches_naive(&self, dt: NaiveDateTime) -> bool {
         let min = dt.minute() as usize;
         let hour = dt.hour() as usize;
@@ -149,9 +178,8 @@ impl CronSchedule {
         let dow = dt.weekday().num_days_from_sunday() as usize;
         self.minutes[min]
             && self.hours[hour]
-            && self.days[day]
             && self.months[month]
-            && self.weekdays[dow]
+            && self.matches_day(day, dow)
     }
 }
 
@@ -190,7 +218,7 @@ pub fn is_due(task: &ScheduledTask, now: DateTime<Local>) -> bool {
     matches_datetime(&task.cron_expr, now)
 }
 
-/// Calcula a próxima execução estritamente após `from`, pesquisando até 366 dias.
+/// Calcula a próxima execução estritamente após `from`, pesquisando até 4 anos (4 * 366 dias).
 pub fn next_run_label(expr: &str, from: DateTime<Local>) -> String {
     match next_run_naive(expr, from.naive_local()) {
         Ok(dt) => dt.format("%d/%m %H:%M").to_string(),
@@ -206,7 +234,7 @@ pub fn next_run_naive(expr: &str, from: NaiveDateTime) -> Result<NaiveDateTime, 
         .unwrap_or(from)
         + Duration::minutes(1);
 
-    let limit = cursor + Duration::days(366);
+    let limit = cursor + Duration::days(4 * 366);
     while cursor <= limit {
         if !sched.months[cursor.month() as usize] {
             let (ny, nm) = if cursor.month() == 12 {
@@ -220,7 +248,7 @@ pub fn next_run_naive(expr: &str, from: NaiveDateTime) -> Result<NaiveDateTime, 
             }
         }
         let dow = cursor.weekday().num_days_from_sunday() as usize;
-        if !sched.days[cursor.day() as usize] || !sched.weekdays[dow] {
+        if !sched.matches_day(cursor.day() as usize, dow) {
             cursor = (cursor + Duration::days(1))
                 .date()
                 .and_hms_opt(0, 0, 0)
@@ -238,7 +266,7 @@ pub fn next_run_naive(expr: &str, from: NaiveDateTime) -> Result<NaiveDateTime, 
         }
         cursor += Duration::minutes(1);
     }
-    Err("Nenhuma execução encontrada nos próximos 366 dias.".into())
+    Err("Nenhuma execução encontrada nos próximos 4 anos.".into())
 }
 
 pub fn task_to_storage_json(task: &ScheduledTask) -> Value {
@@ -377,6 +405,59 @@ mod tests {
         assert!(is_due(&task, now));
         task.last_triggered_minute = Some(minute_key(now));
         assert!(!is_due(&task, now));
+    }
+
+    #[test]
+    fn supports_offset_step_dom_dow_or_and_leap_day() {
+        // 5/15 -> 5, 20, 35, 50
+        let start = NaiveDate::from_ymd_opt(2026, 12, 26)
+            .unwrap()
+            .and_hms_opt(10, 6, 0)
+            .unwrap();
+        assert_eq!(
+            next_run_naive("5/15 * * * *", start).unwrap(),
+            NaiveDate::from_ymd_opt(2026, 12, 26)
+                .unwrap()
+                .and_hms_opt(10, 20, 0)
+                .unwrap()
+        );
+        assert!(validate_cron("60/15 * * * *").is_err());
+
+        // POSIX/Vixie OR semantics when BOTH DOM and DOW are restricted:
+        // "0 9 13 * 5" matches Friday 2026-12-25 even though DOM is 25, not 13.
+        let thu = NaiveDate::from_ymd_opt(2026, 12, 24)
+            .unwrap()
+            .and_hms_opt(10, 0, 0)
+            .unwrap();
+        assert_eq!(
+            next_run_naive("0 9 13 * 5", thu).unwrap(),
+            NaiveDate::from_ymd_opt(2026, 12, 25)
+                .unwrap()
+                .and_hms_opt(9, 0, 0)
+                .unwrap()
+        );
+        // And also matches the 13th when it is not Friday (2027-01-13 is Wednesday).
+        let jan12 = NaiveDate::from_ymd_opt(2027, 1, 12)
+            .unwrap()
+            .and_hms_opt(10, 0, 0)
+            .unwrap();
+        assert_eq!(
+            next_run_naive("0 9 13 * 5", jan12).unwrap(),
+            NaiveDate::from_ymd_opt(2027, 1, 13)
+                .unwrap()
+                .and_hms_opt(9, 0, 0)
+                .unwrap()
+        );
+
+        // Leap day across >1 year horizon: after 2026-12-26 -> 2028-02-29 00:00.
+        let next_leap = next_run_naive("0 0 29 2 *", start).expect("next leap day");
+        assert_eq!(
+            next_leap,
+            NaiveDate::from_ymd_opt(2028, 2, 29)
+                .unwrap()
+                .and_hms_opt(0, 0, 0)
+                .unwrap()
+        );
     }
 
     #[test]

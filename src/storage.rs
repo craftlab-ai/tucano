@@ -87,9 +87,19 @@ pub fn save_state_to(path: &Path, state: &PersistedState) -> Result<(), String> 
         .map_err(|e| format!("Falha ao serializar estado: {}", e))?;
     let bytes = payload.as_bytes();
 
-    let mut tmp_os = path.as_os_str().to_os_string();
-    tmp_os.push(".tmp");
-    let tmp_path = PathBuf::from(tmp_os);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let base_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("state.json");
+    let tmp_name = format!("{}.{}.{}.tmp", base_name, std::process::id(), nanos);
+    let tmp_path = match path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        Some(parent) => parent.join(tmp_name),
+        None => PathBuf::from(tmp_name),
+    };
 
     {
         let mut file = File::create(&tmp_path).map_err(|e| {
@@ -106,15 +116,43 @@ pub fn save_state_to(path: &Path, state: &PersistedState) -> Result<(), String> 
         let _ = file.sync_all();
     }
 
+    let mut bak_os = path.as_os_str().to_os_string();
+    bak_os.push(".bak");
+    let bak_path = PathBuf::from(bak_os);
+    let had_valid_existing = path.exists() && load_state_from(path).is_ok();
+    let backup_ok = if had_valid_existing {
+        fs::copy(path, &bak_path).is_ok()
+    } else {
+        false
+    };
+
     if fs::rename(&tmp_path, path).is_ok() {
         return Ok(());
     }
 
-    // Windows atomic replace fallback: remove existing target only if rename failed.
+    // Windows atomic replace fallback: only remove target when we have a verified backup.
     if path.exists() {
-        let _ = fs::remove_file(path);
+        if had_valid_existing && !backup_ok {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!(
+                "Falha ao criar backup '{}' antes de substituir '{}'.",
+                bak_path.display(),
+                path.display()
+            ));
+        }
+        if let Err(e) = fs::remove_file(path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!(
+                "Falha ao substituir '{}' (arquivo em uso?): {}",
+                path.display(),
+                e
+            ));
+        }
         if fs::rename(&tmp_path, path).is_ok() {
             return Ok(());
+        }
+        if backup_ok {
+            let _ = fs::copy(&bak_path, path);
         }
     }
 
@@ -493,8 +531,17 @@ mod tests {
         let reloaded = load_state_from(&path).expect("load after overwrite");
         assert_eq!(reloaded, updated);
 
-        let tmp_path = PathBuf::from(format!("{}.tmp", path.display()));
-        assert!(!tmp_path.exists(), "temp file should be cleaned up");
+        // Prior valid state must be backed up to state.json.bak.
+        let bak_path = PathBuf::from(format!("{}.bak", path.display()));
+        assert!(bak_path.exists(), "backup file should exist after overwrite");
+        let backed_up = load_state_from(&bak_path).expect("load backup");
+        assert_eq!(backed_up, state);
+
+        let leftover_tmp = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|e| e.file_name().to_string_lossy().ends_with(".tmp"));
+        assert!(!leftover_tmp, "temp files should be cleaned up");
 
         let _ = fs::remove_dir_all(&dir);
     }

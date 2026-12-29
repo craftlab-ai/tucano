@@ -6,11 +6,13 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const AGY_CLI_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgyModel {
@@ -447,13 +449,15 @@ pub async fn fetch_models() -> Result<Vec<AgyModelFamily>, String> {
 
     let mut cmd = tokio::process::Command::new(bin);
     cmd.arg("models")
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
     apply_hidden_window(&mut cmd);
 
-    let out = cmd
-        .output()
+    let out = tokio::time::timeout(AGY_CLI_TIMEOUT, cmd.output())
         .await
+        .map_err(|_| "Tempo esgotado executando `agy models` (15s).".to_string())?
         .map_err(|e| format!("Falha ao executar `agy models`: {}", e))?;
 
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -468,13 +472,15 @@ pub async fn fetch_usage() -> Result<Vec<AgyQuota>, String> {
 
     let mut cmd = tokio::process::Command::new(bin);
     cmd.arg("usage")
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
     apply_hidden_window(&mut cmd);
 
-    let out = cmd
-        .output()
+    let out = tokio::time::timeout(AGY_CLI_TIMEOUT, cmd.output())
         .await
+        .map_err(|_| "Tempo esgotado executando `agy usage` (15s).".to_string())?
         .map_err(|e| format!("Falha ao executar `agy usage`: {}", e))?;
 
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -504,7 +510,7 @@ fn encode_powershell_command(script: &str) -> String {
     for unit in script.encode_utf16() {
         bytes.extend_from_slice(&unit.to_le_bytes());
     }
-    let mut out = String::with_capacity(((bytes.len() + 2) / 3) * 4);
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let b0 = chunk[0] as usize;
         let b1 = chunk.get(1).copied().unwrap_or(0) as usize;
@@ -526,24 +532,48 @@ fn encode_powershell_command(script: &str) -> String {
     out
 }
 
+#[cfg(target_os = "windows")]
+fn windows_system_exe(relative: &str) -> PathBuf {
+    let root = std::env::var_os("SystemRoot")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    root.join("System32").join(relative)
+}
+
 fn launch_interactive(bin: &Path, subcommand: &str) -> Result<(), String> {
     let script = build_launch_interactive_script(bin, subcommand);
     let encoded = encode_powershell_command(&script);
-    std::process::Command::new("cmd")
-        .args([
-            "/C",
-            "start",
-            "Antigravity CLI",
-            "powershell",
-            "-NoExit",
-            "-EncodedCommand",
-            &encoded,
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("Falha ao abrir janela para `agy {}`: {}", subcommand, e))?;
-    Ok(())
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let cmd_exe = windows_system_exe("cmd.exe");
+        let ps_exe = windows_system_exe(r"WindowsPowerShell\v1.0\powershell.exe");
+        std::process::Command::new(cmd_exe)
+            .args([
+                "/C",
+                "start",
+                "Antigravity CLI",
+                &ps_exe.to_string_lossy(),
+                "-EncodedCommand",
+                &encoded,
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Falha ao abrir janela para `agy {}`: {}", subcommand, e))?;
+        return Ok(());
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = encoded;
+        Err(format!(
+            "Login interativo via janela não suportado nesta plataforma para `agy {}`.",
+            subcommand
+        ))
+    }
 }
 
 #[cfg(test)]

@@ -7,8 +7,102 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
+
+const MAX_RPC_LINE: usize = 1024 * 1024;
+
+#[derive(Debug, PartialEq, Eq)]
+enum LineReadError {
+    TooLong,
+    Utf8,
+    Io(String),
+}
+
+async fn read_bounded_line_async<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> Result<Option<String>, LineReadError> {
+    let mut buf = Vec::new();
+    loop {
+        let chunk = reader
+            .fill_buf()
+            .await
+            .map_err(|e| LineReadError::Io(e.to_string()))?;
+        if chunk.is_empty() {
+            if buf.is_empty() {
+                return Ok(None);
+            }
+            break;
+        }
+        if let Some(pos) = chunk.iter().position(|&b| b == b'\n') {
+            if buf.len().saturating_add(pos) > max_bytes {
+                reader.consume(pos + 1);
+                return Err(LineReadError::TooLong);
+            }
+            buf.extend_from_slice(&chunk[..pos]);
+            reader.consume(pos + 1);
+            break;
+        }
+        let avail = chunk.len();
+        if buf.len().saturating_add(avail) > max_bytes {
+            reader.consume(avail);
+            return Err(LineReadError::TooLong);
+        }
+        buf.extend_from_slice(chunk);
+        reader.consume(avail);
+    }
+    if buf.last() == Some(&b'\r') {
+        buf.pop();
+    }
+    String::from_utf8(buf).map(Some).map_err(|_| LineReadError::Utf8)
+}
+
+fn read_bounded_line_sync<R: std::io::BufRead>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> Result<Option<String>, LineReadError> {
+    let mut buf = Vec::new();
+    let mut too_long = false;
+    loop {
+        let chunk = reader
+            .fill_buf()
+            .map_err(|e| LineReadError::Io(e.to_string()))?;
+        if chunk.is_empty() {
+            if too_long {
+                return Err(LineReadError::TooLong);
+            }
+            if buf.is_empty() {
+                return Ok(None);
+            }
+            break;
+        }
+        if let Some(pos) = chunk.iter().position(|&b| b == b'\n') {
+            if !too_long && buf.len().saturating_add(pos) <= max_bytes {
+                buf.extend_from_slice(&chunk[..pos]);
+            } else {
+                too_long = true;
+            }
+            reader.consume(pos + 1);
+            break;
+        }
+        let avail = chunk.len();
+        if !too_long && buf.len().saturating_add(avail) <= max_bytes {
+            buf.extend_from_slice(chunk);
+        } else {
+            too_long = true;
+            buf.clear();
+        }
+        reader.consume(avail);
+    }
+    if too_long {
+        return Err(LineReadError::TooLong);
+    }
+    if buf.last() == Some(&b'\r') {
+        buf.pop();
+    }
+    String::from_utf8(buf).map(Some).map_err(|_| LineReadError::Utf8)
+}
 
 #[derive(Debug, Clone)]
 struct ControlEndpoint {
@@ -70,16 +164,24 @@ async fn call_live_tucano(method: &str, params: Value) -> Result<Value, String> 
     writer
         .write_all(line.as_bytes())
         .await
-        .and_then(|()| Ok(()))
         .map_err(|e| format!("Falha ao enviar comando ao Tucano: {}", e))?;
     let _ = writer.flush().await;
 
-    let mut lines = BufReader::new(reader).lines();
-    let reply_line = tokio::time::timeout(Duration::from_secs(12), lines.next_line())
-        .await
-        .map_err(|_| "Tempo esgotado aguardando resposta do Tucano.".to_string())?
-        .map_err(|e| format!("Falha ao ler resposta do Tucano: {}", e))?
-        .ok_or_else(|| "Conexão encerrada pelo Tucano sem resposta.".to_string())?;
+    let mut buf_reader = BufReader::new(reader);
+    let reply_line = tokio::time::timeout(
+        Duration::from_secs(12),
+        read_bounded_line_async(&mut buf_reader, MAX_RPC_LINE),
+    )
+    .await
+    .map_err(|_| "Tempo esgotado aguardando resposta do Tucano.".to_string())?
+    .map_err(|e| match e {
+        LineReadError::TooLong => {
+            format!("Resposta do Tucano excede o limite de {} bytes.", MAX_RPC_LINE)
+        }
+        LineReadError::Utf8 => "Resposta do Tucano contém UTF-8 inválido.".to_string(),
+        LineReadError::Io(msg) => format!("Falha ao ler resposta do Tucano: {}", msg),
+    })?
+    .ok_or_else(|| "Conexão encerrada pelo Tucano sem resposta.".to_string())?;
 
     let resp: Value = serde_json::from_str(&reply_line)
         .map_err(|e| format!("Resposta inválida do Tucano: {}", e))?;
@@ -352,14 +454,45 @@ async fn handle_mcp_request(req: Value) -> Option<Value> {
 
 #[tokio::main]
 async fn main() {
-    use std::io::{BufRead, Write};
+    use std::io::Write;
 
     let stdin = std::io::stdin();
+    let mut reader = stdin.lock();
     let mut stdout = std::io::stdout();
 
-    for line_res in stdin.lock().lines() {
-        let Ok(line) = line_res else {
-            break;
+    loop {
+        let line = match read_bounded_line_sync(&mut reader, MAX_RPC_LINE) {
+            Ok(Some(l)) => l,
+            Ok(None) | Err(LineReadError::Io(_)) => break,
+            Err(LineReadError::TooLong) => {
+                let err = json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": {
+                        "code": -32600,
+                        "message": format!("Mensagem excede o limite de {} bytes.", MAX_RPC_LINE)
+                    }
+                });
+                if let Ok(mut out) = serde_json::to_string(&err) {
+                    out.push('\n');
+                    let _ = stdout.write_all(out.as_bytes());
+                    let _ = stdout.flush();
+                }
+                continue;
+            }
+            Err(LineReadError::Utf8) => {
+                let err = json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": { "code": -32700, "message": "Parse error: UTF-8 inválido." }
+                });
+                if let Ok(mut out) = serde_json::to_string(&err) {
+                    out.push('\n');
+                    let _ = stdout.write_all(out.as_bytes());
+                    let _ = stdout.flush();
+                }
+                continue;
+            }
         };
         let trimmed = line.trim();
         if trimmed.is_empty() {
@@ -397,6 +530,31 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn bounded_readers_reject_oversized_lines() {
+        let mut big = vec![b'x'; 80];
+        big.push(b'\n');
+        big.extend_from_slice(b"ok\n");
+
+        let mut sync_reader = std::io::Cursor::new(big.clone());
+        assert_eq!(
+            read_bounded_line_sync(&mut sync_reader, 32),
+            Err(LineReadError::TooLong)
+        );
+        // Sync reader drains to newline so next line parses cleanly.
+        assert_eq!(
+            read_bounded_line_sync(&mut sync_reader, 32),
+            Ok(Some("ok".into()))
+        );
+        assert_eq!(read_bounded_line_sync(&mut sync_reader, 32), Ok(None));
+
+        let mut async_reader = BufReader::new(big.as_slice());
+        assert_eq!(
+            read_bounded_line_async(&mut async_reader, 32).await,
+            Err(LineReadError::TooLong)
+        );
+    }
 
     #[tokio::test]
     async fn mcp_initialize_and_tools_list() {
