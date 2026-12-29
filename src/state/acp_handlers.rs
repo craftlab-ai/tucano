@@ -368,9 +368,27 @@ impl TucanoApp {
                         Some("Evento órfão ignorado (sessão encerrada).".into());
                     return Task::none();
                 };
-                let can_auto = !request.is_question
-                    && request.warning.is_none()
-                    && matches!(self.mode, Mode::Auto | Mode::AcceptEdits);
+                let policy = self
+                    .conversations
+                    .iter()
+                    .find(|c| c.id == conv_id)
+                    .and_then(|c| self.projects.iter().find(|p| p.id == c.project_id))
+                    .map(|p| {
+                        crate::workspace_config::load_workspace_config(&p.path)
+                            .evaluate_command_policy(&request.title)
+                    })
+                    .unwrap_or(crate::workspace_config::CommandPolicy::AskUser);
+                let can_auto = match policy {
+                    crate::workspace_config::CommandPolicy::Block => false,
+                    crate::workspace_config::CommandPolicy::AutoApprove => {
+                        !request.is_question && request.warning.is_none()
+                    }
+                    crate::workspace_config::CommandPolicy::AskUser => {
+                        !request.is_question
+                            && request.warning.is_none()
+                            && matches!(self.mode, Mode::Auto | Mode::AcceptEdits)
+                    }
+                };
                 if can_auto {
                     if let Some(opt_id) = pick_auto_allow_option(&request.options).map(str::to_string)
                     {

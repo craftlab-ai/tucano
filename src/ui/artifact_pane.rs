@@ -65,7 +65,7 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
             .width(Length::Fill)
             .height(Length::Fill),
     )
-    .width(Length::Fixed(app.panel_width))
+    .width(Length::Fill)
     .height(Length::Fill)
     .style(fill(p.panel))
     .into()
@@ -209,19 +209,33 @@ fn review_view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         .active_conversation()
         .is_some_and(|c| c.worktree_branch.is_some())
     {
-        header_row = header_row.push(
-            button(
-                row![
-                    icon(Icon::GitMerge, 11.0, p.text),
-                    text("Criar PR").size(11.0),
-                ]
-                .spacing(4)
-                .align_y(Alignment::Center),
+        header_row = header_row
+            .push(
+                button(
+                    row![
+                        icon(Icon::GitMerge, 11.0, p.text),
+                        text("Criar PR").size(11.0),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
+                )
+                .padding([4, 8])
+                .style(secondary_btn(p))
+                .on_press(Message::GitCreatePr),
             )
-            .padding([4, 8])
-            .style(secondary_btn(p))
-            .on_press(Message::GitCreatePr),
-        );
+            .push(
+                button(
+                    row![
+                        icon(Icon::AlertTriangle, 11.0, p.text),
+                        text("CI").size(11.0),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
+                )
+                .padding([4, 8])
+                .style(secondary_btn(p))
+                .on_press(Message::GitCheckCi),
+            );
     }
     header_row = header_row
         .push(

@@ -382,6 +382,7 @@ impl TucanoApp {
                         "conversation" | "chat" => Page::Conversation,
                         "automations" => Page::Automations,
                         "customizations" => Page::Customizations,
+                        "plugins" => Page::Plugins,
                         "settings" => Page::Settings,
                         other => {
                             let _ = req.reply_tx.send(Err(format!("Página desconhecida: '{}'", other)));

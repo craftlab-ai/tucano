@@ -2,7 +2,10 @@ mod acp_handlers;
 mod chat;
 mod control;
 mod editor;
+mod fleet;
 mod helpers;
+
+pub use fleet::{classify_fleet_bucket, FleetBucket, FleetCard};
 #[cfg(test)]
 mod tests;
 
@@ -45,6 +48,10 @@ use crate::lsp::{
 use crate::mcp::{
     format_kv_lines, join_args, parse_kv_lines, split_args, validate_server, McpCapabilities,
     McpServerConfig, McpTransport,
+};
+use crate::plugins::{
+    create_plugin_scaffold, scan_plugins, tucano_plugins_dir, PluginCategory, PluginEntry,
+    PluginInstallFilter, PluginSort,
 };
 use crate::model::{
     badge_for, format_diff_comments_prompt, human_size, parse_diff, read_entries, Artifact,
@@ -362,6 +369,8 @@ pub enum Message {
     PanelResizeEnd,
     WindowResized(f32, f32),
     ToggleOverview,
+    ToggleFleet,
+    OpenFleetCard(usize),
     ToggleSearch,
     SetPage(Page),
     SelectTab(PanelTab),
@@ -512,6 +521,8 @@ pub enum Message {
     GitCommit,
     DraftCommitWithAgent,
     GitCreatePr,
+    GitCheckCi,
+    GitCiChecked(usize, Result<Vec<String>, String>),
     GitPrCreated(usize, Result<String, String>),
     GitActionFinished(usize, Result<String, String>),
 
@@ -606,6 +617,20 @@ pub enum Message {
     UseCustomizationInChat(String),
     SetCustomizationFilter(CustomizationFilter),
     CustomizationSearchChanged(String),
+    // Plugins marketplace manager
+    RefreshPlugins,
+    PluginSearchChanged(String),
+    SetPluginInstallFilter(PluginInstallFilter),
+    SetPluginCategory(PluginCategory),
+    CyclePluginSort,
+    TogglePluginForm,
+    PluginNameChanged(String),
+    PluginDescChanged(String),
+    PluginNewCategoryChanged(PluginCategory),
+    CreatePluginScaffold,
+    TogglePluginEnabled(String),
+    OpenPluginFile(PathBuf),
+    ClearPluginNotice,
     // Git history in Review tab
     ToggleGitHistory,
     GitHistoryLoaded(Vec<GitCommitSummary>),
@@ -633,6 +658,7 @@ pub struct TucanoApp {
     panel_drag_start_x: Option<f32>,
     panel_drag_start_width: f32,
     pub overview_open: bool,
+    pub fleet_open: bool,
     pub search_open: bool,
     pub page: Page,
     pub panel_tab: PanelTab,
@@ -721,6 +747,7 @@ pub struct TucanoApp {
 
     pub cached_workflow_files: Vec<(String, PathBuf)>,
     pub cached_customization_docs: Vec<CustomizationItem>,
+    pub cached_plugins: Vec<PluginEntry>,
     pub cached_lsp_detected: Vec<(LspKind, bool)>,
 
     // Actionable Git review
@@ -799,6 +826,17 @@ pub struct TucanoApp {
     pub skill_notice: Option<String>,
     pub customization_filter: CustomizationFilter,
     pub customization_search: String,
+    // Plugins marketplace manager
+    pub plugin_search: String,
+    pub plugin_install_filter: PluginInstallFilter,
+    pub plugin_category: PluginCategory,
+    pub plugin_sort: PluginSort,
+    pub plugin_form_open: bool,
+    pub plugin_name_input: String,
+    pub plugin_desc_input: String,
+    pub plugin_new_category: PluginCategory,
+    pub plugin_notice: Option<String>,
+    pub disabled_plugin_ids: Vec<String>,
     // Git commit history in Review
     pub git_history_open: bool,
     pub git_history: Vec<GitCommitSummary>,
@@ -1022,6 +1060,13 @@ impl TucanoApp {
         let agy_available = find_agy_binary().is_some();
         let (cached_workflow_files, cached_customization_docs, cached_lsp_detected) =
             scan_page_assets_with_home(&active_cwd, None);
+        let cached_plugins = scan_plugins(
+            &active_cwd,
+            helpers::default_user_home().as_deref(),
+            tucano_plugins_dir().as_deref(),
+            &mcp_servers,
+            &[],
+        );
 
         let mut app = Self {
             theme_mode,
@@ -1035,6 +1080,7 @@ impl TucanoApp {
             panel_drag_start_x: None,
             panel_drag_start_width: panel_width,
             overview_open: false,
+            fleet_open: false,
             search_open: false,
             page: Page::Conversation,
             panel_tab: PanelTab::Files,
@@ -1116,6 +1162,7 @@ impl TucanoApp {
             quick_open_gen: 0,
             cached_workflow_files,
             cached_customization_docs,
+            cached_plugins,
             cached_lsp_detected,
             review: Review::Loading,
             diff_comments: Vec::new(),
@@ -1180,6 +1227,16 @@ impl TucanoApp {
             skill_notice: None,
             customization_filter: CustomizationFilter::All,
             customization_search: String::new(),
+            plugin_search: String::new(),
+            plugin_install_filter: PluginInstallFilter::All,
+            plugin_category: PluginCategory::All,
+            plugin_sort: PluginSort::Name,
+            plugin_form_open: false,
+            plugin_name_input: String::new(),
+            plugin_desc_input: String::new(),
+            plugin_new_category: PluginCategory::Skills,
+            plugin_notice: None,
+            disabled_plugin_ids: Vec::new(),
             git_history_open: false,
             git_history: Vec::new(),
             git_commit_diff: None,
@@ -1460,6 +1517,55 @@ impl TucanoApp {
         }
         items.sort_by_key(|item| (item.kind, item.conv_id));
         items
+    }
+
+    pub fn fleet_cards(&self) -> Vec<FleetCard> {
+        let mut cards = Vec::new();
+        for conv in &self.conversations {
+            let rt = self.conv_runtime(conv.id);
+            let has_perm = rt.is_some_and(|r| r.pending_permission.is_some());
+            let has_q = rt.is_some_and(|r| r.pending_questions.is_some());
+            let running = self.is_conv_running(conv.id);
+            let has_worktree = conv.worktree_branch.is_some();
+            let bucket = classify_fleet_bucket(has_perm, has_q, running, has_worktree);
+            let project_name = self
+                .projects
+                .iter()
+                .find(|p| p.id == conv.project_id)
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| "Projeto".into());
+            let (status_label, checkpoint) = if has_perm {
+                (
+                    "Permissão".into(),
+                    rt.and_then(|r| r.pending_permission.as_ref())
+                        .map(|p| p.title.clone()),
+                )
+            } else if has_q {
+                (
+                    "Pergunta".into(),
+                    rt.and_then(|r| r.pending_questions.as_ref())
+                        .and_then(|pq| pq.questions.get(pq.active_index))
+                        .map(|q| q.question.clone()),
+                )
+            } else if running {
+                ("Executando".into(), self.conversation_checkpoint(conv.id))
+            } else if has_worktree {
+                ("Worktree".into(), None)
+            } else {
+                ("Idle".into(), None)
+            };
+            cards.push(FleetCard {
+                conv_id: conv.id,
+                project_name,
+                title: conv.title.clone(),
+                branch: conv.worktree_branch.clone(),
+                bucket,
+                status_label,
+                checkpoint,
+            });
+        }
+        cards.sort_by_key(|c| (c.bucket, c.conv_id));
+        cards
     }
 
     pub fn attention_count(&self) -> usize {
@@ -1823,6 +1929,7 @@ impl TucanoApp {
     fn close_all_overlays(&mut self) {
         self.quick_open = false;
         self.overview_open = false;
+        self.fleet_open = false;
         self.model_picker_open = false;
         self.context_menu_open = false;
         self.mention_menu_open = false;
@@ -1932,6 +2039,17 @@ impl TucanoApp {
         self.composer_notice = None;
     }
 
+
+    pub fn refresh_plugins(&mut self) {
+        let cwd = self.active_cwd();
+        self.cached_plugins = scan_plugins(
+            &cwd,
+            helpers::default_user_home().as_deref(),
+            tucano_plugins_dir().as_deref(),
+            &self.mcp_servers,
+            &self.disabled_plugin_ids,
+        );
+    }
 
     fn trigger_page_scan(&self) -> Task<Message> {
         let root = self.active_cwd();
@@ -2101,6 +2219,18 @@ impl TucanoApp {
                 }
                 self.overview_open = next;
             }
+            Message::ToggleFleet => {
+                let next = !self.fleet_open;
+                if next {
+                    self.close_all_overlays();
+                }
+                self.fleet_open = next;
+            }
+            Message::OpenFleetCard(conv_id) => {
+                self.fleet_open = false;
+                self.page = Page::Conversation;
+                return self.update(Message::SelectConversation(conv_id));
+            }
             Message::ToggleSearch => {
                 self.search_open = !self.search_open;
                 if !self.search_open {
@@ -2116,6 +2246,10 @@ impl TucanoApp {
                     self.cancel_panel_drag();
                 }
                 self.page = page;
+                if page == Page::Plugins {
+                    self.refresh_plugins();
+                    return Task::none();
+                }
                 if matches!(page, Page::Automations | Page::Customizations | Page::Settings) {
                     return self.trigger_page_scan();
                 }
@@ -3854,6 +3988,43 @@ impl TucanoApp {
                     Message::GitPrCreated(cid, res)
                 });
             }
+            Message::GitCheckCi => {
+                let cwd = self.active_cwd();
+                let cid = self.active_conversation_id;
+                self.git_action_notice = Some("Consultando checks de CI via gh...".into());
+                return Task::perform(
+                    crate::worktree::fetch_failed_pr_checks(cwd),
+                    move |res| Message::GitCiChecked(cid, res),
+                );
+            }
+            Message::GitCiChecked(cid, res) => {
+                if self.active_conversation_id == cid {
+                    match res {
+                        Ok(failed) if failed.is_empty() => {
+                            self.git_action_notice = Some("CI verde: nenhum check falhando.".into());
+                        }
+                        Ok(failed) => {
+                            let prompt = format!(
+                                "Corrija as falhas de CI abaixo neste PR:\n{}",
+                                failed.join("\n")
+                            );
+                            self.git_action_notice = Some(format!(
+                                "{} check(s) falhando — prompt enviado ao agente.",
+                                failed.len()
+                            ));
+                            return self.dispatch_prompt_for_conv(
+                                cid,
+                                prompt,
+                                Vec::new(),
+                                Vec::new(),
+                            );
+                        }
+                        Err(err) => {
+                            self.git_action_notice = Some(format!("Erro CI: {}", err));
+                        }
+                    }
+                }
+            }
             Message::GitPrCreated(cid, res) => {
                 if self.active_conversation_id == cid {
                     match res {
@@ -4664,6 +4835,76 @@ impl TucanoApp {
             }
             Message::CustomizationSearchChanged(q) => {
                 self.customization_search = q;
+            }
+            Message::RefreshPlugins => {
+                self.refresh_plugins();
+            }
+            Message::PluginSearchChanged(q) => {
+                self.plugin_search = q;
+            }
+            Message::SetPluginInstallFilter(filter) => {
+                self.plugin_install_filter = filter;
+            }
+            Message::SetPluginCategory(cat) => {
+                self.plugin_category = cat;
+            }
+            Message::CyclePluginSort => {
+                self.plugin_sort = self.plugin_sort.next();
+            }
+            Message::TogglePluginForm => {
+                self.plugin_form_open = !self.plugin_form_open;
+                self.plugin_notice = None;
+            }
+            Message::PluginNameChanged(v) => {
+                self.plugin_name_input = v;
+            }
+            Message::PluginDescChanged(v) => {
+                self.plugin_desc_input = v;
+            }
+            Message::PluginNewCategoryChanged(cat) => {
+                self.plugin_new_category = cat;
+            }
+            Message::CreatePluginScaffold => {
+                let cwd = self.active_cwd();
+                match create_plugin_scaffold(
+                    &cwd,
+                    &self.plugin_name_input,
+                    &self.plugin_desc_input,
+                    self.plugin_new_category,
+                ) {
+                    Ok(manifest_path) => {
+                        self.plugin_notice = Some(format!(
+                            "Plugin criado em {}",
+                            manifest_path
+                                .parent()
+                                .unwrap_or(&manifest_path)
+                                .display()
+                        ));
+                        self.plugin_name_input.clear();
+                        self.plugin_desc_input.clear();
+                        self.plugin_form_open = false;
+                        self.refresh_plugins();
+                        self.open_file_in_editor(manifest_path, Some(1));
+                    }
+                    Err(err) => {
+                        self.plugin_notice = Some(err);
+                    }
+                }
+            }
+            Message::TogglePluginEnabled(id) => {
+                if let Some(pos) = self.disabled_plugin_ids.iter().position(|x| x == &id) {
+                    self.disabled_plugin_ids.remove(pos);
+                } else {
+                    self.disabled_plugin_ids.push(id);
+                }
+                self.refresh_plugins();
+            }
+            Message::OpenPluginFile(path) => {
+                self.page = Page::Conversation;
+                self.open_file_in_editor(path, Some(1));
+            }
+            Message::ClearPluginNotice => {
+                self.plugin_notice = None;
             }
             Message::ToggleGitHistory => {
                 self.git_history_open = !self.git_history_open;

@@ -10,6 +10,7 @@ mod control;
 mod lsp;
 mod mcp;
 mod model;
+mod plugins;
 mod process_host;
 mod providers;
 mod pty;

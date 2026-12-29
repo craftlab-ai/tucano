@@ -13,11 +13,44 @@ use serde_json::Value;
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandPolicy {
+    AutoApprove,
+    AskUser,
+    Block,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WorkspaceConfig {
     pub setup_command: Option<String>,
     pub shared_dirs: Vec<String>,
     pub include_files: Vec<String>,
+    pub auto_approve_commands: Vec<String>,
+    pub blocked_commands: Vec<String>,
+}
+
+impl WorkspaceConfig {
+    /// Avalia a política de autonomia para um comando ou título de permissão.
+    /// `blocked_commands` sempre tem prioridade sobre `auto_approve_commands`.
+    pub fn evaluate_command_policy(&self, cmd: &str) -> CommandPolicy {
+        let normalized = cmd.trim().to_ascii_lowercase();
+        if normalized.is_empty() {
+            return CommandPolicy::AskUser;
+        }
+        if self.blocked_commands.iter().any(|rule| {
+            let r = rule.trim().to_ascii_lowercase();
+            !r.is_empty() && normalized.contains(&r)
+        }) {
+            return CommandPolicy::Block;
+        }
+        if self.auto_approve_commands.iter().any(|rule| {
+            let r = rule.trim().to_ascii_lowercase();
+            !r.is_empty() && normalized.starts_with(&r)
+        }) {
+            return CommandPolicy::AutoApprove;
+        }
+        CommandPolicy::AskUser
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -113,6 +146,8 @@ pub fn load_workspace_config(repo_root: &Path) -> WorkspaceConfig {
         setup_command: get_str("setup_command"),
         shared_dirs: get_vec("shared_dirs"),
         include_files: get_vec("include_files"),
+        auto_approve_commands: get_vec("auto_approve_commands"),
+        blocked_commands: get_vec("blocked_commands"),
     }
 }
 
@@ -265,5 +300,30 @@ mod tests {
             .is_some_and(|s| s.contains("2 arquivos copiados") && s.contains("setup iniciado")));
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn command_policy_prioritizes_block_over_auto_approve() {
+        let cfg = WorkspaceConfig {
+            auto_approve_commands: vec!["cargo check".into(), "git push".into()],
+            blocked_commands: vec!["git push --force".into(), "rm -rf".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            cfg.evaluate_command_policy("cargo check --all-targets"),
+            CommandPolicy::AutoApprove
+        );
+        assert_eq!(
+            cfg.evaluate_command_policy("git push --force origin main"),
+            CommandPolicy::Block
+        );
+        assert_eq!(
+            cfg.evaluate_command_policy("rm -rf target"),
+            CommandPolicy::Block
+        );
+        assert_eq!(
+            cfg.evaluate_command_policy("cargo publish"),
+            CommandPolicy::AskUser
+        );
     }
 }

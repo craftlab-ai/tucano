@@ -3157,3 +3157,43 @@ fn keyboard_first_shortcuts_and_cycle_effort_work() {
     let _ = app.update(Message::CycleEffort);
     assert_eq!(app.agy_selected_effort, "High");
 }
+
+#[test]
+fn fleet_bucket_classification_and_toggle() {
+    assert_eq!(
+        classify_fleet_bucket(true, false, false, false),
+        FleetBucket::Attention
+    );
+    assert_eq!(
+        classify_fleet_bucket(false, true, true, true),
+        FleetBucket::Attention
+    );
+    assert_eq!(
+        classify_fleet_bucket(false, false, true, true),
+        FleetBucket::Running
+    );
+    assert_eq!(
+        classify_fleet_bucket(false, false, false, true),
+        FleetBucket::Review
+    );
+    assert_eq!(
+        classify_fleet_bucket(false, false, false, false),
+        FleetBucket::Idle
+    );
+
+    let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
+    assert!(matches!(
+        handle_shortcut_base(Key::Character("o".into()), ctrl_shift),
+        Some(Message::ToggleFleet)
+    ));
+
+    let td = TestDir::new("fleet_toggle");
+    let mut app = test_app(&td.path);
+    assert!(!app.fleet_open);
+    let _ = app.update(Message::ToggleFleet);
+    assert!(app.fleet_open);
+    let target_id = app.conversations[0].id;
+    let _ = app.update(Message::OpenFleetCard(target_id));
+    assert!(!app.fleet_open);
+    assert_eq!(app.page, Page::Conversation);
+}

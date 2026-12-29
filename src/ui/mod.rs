@@ -1,9 +1,12 @@
 pub mod artifact_pane;
 pub mod chat;
 pub mod editor;
+pub mod fleet;
 pub mod icons;
 pub mod markdown;
 pub mod pages;
+pub mod plugins;
+pub mod rail;
 pub mod sidebar;
 pub mod topbar;
 
@@ -17,19 +20,21 @@ use crate::model::{badge_for, Page};
 use crate::state::{quick_open_input_id, Message, TucanoApp};
 use crate::theme::{
     boxed, chip, code_editor, fill, hairline, icon_btn, row_btn, search_input, secondary_btn,
-    selector_btn, thin_scroll, Palette, ThemeMode, MEDIUM, MONO,
+    selector_btn, shell_card, thin_scroll, Palette, ThemeMode, MEDIUM, MONO,
 };
 use crate::ui::icons::{icon, Icon};
 
 pub fn view(app: &TucanoApp) -> Element<'_, Message> {
     let p = Palette::of(app.theme_mode);
 
-    let mut cols = row![].width(Length::Fill).height(Length::Fill);
+    let mut cols = row![rail::view(app, p)]
+        .width(Length::Fill)
+        .height(Length::Fill);
 
     if app.sidebar_open {
         cols = cols
-            .push(sidebar::view(app, p))
-            .push(rule::Rule::vertical(1).style(hairline(p)));
+            .push(rule::Rule::vertical(1).style(hairline(p)))
+            .push(sidebar::view(app, p));
     }
 
     let center_pane: Element<'_, Message> = match app.page {
@@ -37,6 +42,14 @@ pub fn view(app: &TucanoApp) -> Element<'_, Message> {
             topbar::center_header(app, p),
             rule::Rule::horizontal(1).style(hairline(p)),
             chat::view(app, p),
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into(),
+        Page::Plugins => column![
+            topbar::page_header(app, p),
+            rule::Rule::horizontal(1).style(hairline(p)),
+            plugins::view(app, p),
         ]
         .width(Length::Fill)
         .height(Length::Fill)
@@ -51,30 +64,56 @@ pub fn view(app: &TucanoApp) -> Element<'_, Message> {
         .into(),
     };
 
-    cols = cols.push(
-        container(center_pane)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(fill(p.bg)),
-    );
+    let center_card = container(center_pane)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .clip(true)
+        .style(shell_card(p.bg, p));
+
+    let mut cards_row = row![center_card]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(Padding {
+            top: 6.0,
+            right: 6.0,
+            bottom: 0.0,
+            left: if app.sidebar_open { 2.0 } else { 6.0 },
+        });
 
     if app.shows_artifact_pane() {
-        cols = cols
+        let right_card = container(artifact_pane::view(app, p))
+            .width(Length::Fixed(app.panel_width))
+            .height(Length::Fill)
+            .clip(true)
+            .style(shell_card(p.panel, p));
+
+        cards_row = cards_row
             .push(panel_splitter(app, p))
-            .push(artifact_pane::view(app, p));
+            .push(right_card);
     }
 
-    let base: Element<'_, Message> = column![
-        cols.height(Length::Fill),
-        rule::Rule::horizontal(1).style(hairline(p)),
-        status_bar(app, p),
-    ]
+    cols = cols.push(cards_row);
+
+    let base: Element<'_, Message> = container(
+        column![
+            cols.height(Length::Fill),
+            status_bar(app, p),
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill),
+    )
     .width(Length::Fill)
     .height(Length::Fill)
+    .style(fill(p.shell_frame))
     .into();
 
     if app.quick_open {
         stack![base, quick_open_overlay(app, p)]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    } else if app.fleet_open {
+        stack![base, fleet::view(app, p)]
             .width(Length::Fill)
             .height(Length::Fill)
             .into()
@@ -86,14 +125,6 @@ pub fn view(app: &TucanoApp) -> Element<'_, Message> {
 fn panel_splitter<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
     let active = app.panel_dragging;
     let hovered = app.panel_splitter_hovered;
-    let line_color = if active {
-        p.accent
-    } else if hovered {
-        p.accent_hover
-    } else {
-        p.hairline
-    };
-    let line_width = if active || hovered { 2.0 } else { 1.0 };
     let bg_color = if active {
         Color {
             a: 0.14,
@@ -102,11 +133,19 @@ fn panel_splitter<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
     } else if hovered {
         p.hover
     } else {
-        p.bg
+        Color::TRANSPARENT
+    };
+
+    let line_color = if active {
+        p.accent
+    } else if hovered {
+        p.accent_hover
+    } else {
+        Color::TRANSPARENT
     };
 
     let line = container(text(""))
-        .width(Length::Fixed(line_width))
+        .width(Length::Fixed(if active || hovered { 2.0 } else { 1.0 }))
         .height(Length::Fill)
         .style(fill(line_color));
 
@@ -413,10 +452,10 @@ fn status_bar<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
             .align_y(Alignment::Center)
             .width(Length::Fill),
     )
-    .height(28)
-    .padding([0, 12])
+    .height(24)
+    .padding([0, 10])
     .align_y(Alignment::Center)
-    .style(fill(p.sidebar))
+    .style(fill(p.shell_frame))
     .into()
 }
 

@@ -3,7 +3,7 @@ use iced::{Alignment, Element, Length};
 
 use crate::model::Page;
 use crate::state::{Message, TucanoApp};
-use crate::theme::{chip, fill, icon_btn, secondary_btn, selector_btn, tab_btn, Palette, ThemeMode, MEDIUM, MONO};
+use crate::theme::{chip, fill, icon_btn, pill_tab, secondary_btn, selector_btn, Palette, ThemeMode, MEDIUM, MONO};
 use crate::ui::icons::{icon, Icon};
 
 pub fn center_header<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
@@ -62,18 +62,32 @@ pub fn center_header<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message>
     let conv_max = if app.panel_open { 18 } else { 28 };
     left = left
         .push(
-            text(truncate_tail(proj_name, proj_max))
-                .size(13)
-                .color(p.muted)
-                .wrapping(text::Wrapping::None),
+            container(
+                row![
+                    text(truncate_tail(proj_name, proj_max))
+                        .size(11.5)
+                        .color(p.muted)
+                        .wrapping(text::Wrapping::None),
+                    text("/").size(11.5).color(p.muted).wrapping(text::Wrapping::None),
+                    text(truncate_tail(conv_title, conv_max))
+                        .size(12.0)
+                        .font(MEDIUM)
+                        .color(p.text)
+                        .wrapping(text::Wrapping::None),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+            )
+            .height(26)
+            .padding([0, 9])
+            .align_y(Alignment::Center)
+            .style(crate::theme::boxed(p.pill, p.border, 6.0)),
         )
-        .push(text("/").size(13).color(p.muted).wrapping(text::Wrapping::None))
         .push(
-            text(truncate_tail(conv_title, conv_max))
-                .size(13)
-                .font(MEDIUM)
-                .color(p.text)
-                .wrapping(text::Wrapping::None),
+            button(icon(Icon::Plus, 13.0, p.muted))
+                .padding([5, 6])
+                .style(icon_btn(p))
+                .on_press(Message::NewConversation),
         );
 
     let wt_branch = app
@@ -114,40 +128,56 @@ pub fn center_header<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message>
 
     let fork_btn = button(
         row![
-            icon(Icon::Fork, 13.5, p.muted),
-            text("Fork").size(12).wrapping(text::Wrapping::None),
+            icon(Icon::Fork, 13.0, p.muted),
+            text("Fork").size(11.5).wrapping(text::Wrapping::None),
         ]
         .spacing(5)
         .align_y(Alignment::Center),
     )
-    .padding([5, 8])
-    .style(tab_btn(p, false))
+    .height(26)
+    .padding([0, 8])
+    .style(pill_tab(p, false))
     .on_press(Message::ForkConversation);
+
+    let fleet_btn = button(
+        row![
+            icon(Icon::List, 13.0, if app.fleet_open { p.accent } else { p.muted }),
+            text("Frota").size(11.5).wrapping(text::Wrapping::None),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center),
+    )
+    .height(26)
+    .padding([0, 8])
+    .style(pill_tab(p, app.fleet_open))
+    .on_press(Message::ToggleFleet);
 
     let overview_btn = button(
         row![
-            icon(Icon::Overview, 14.0, if app.overview_open { p.text } else { p.muted }),
-            text("Visão Geral").size(12).wrapping(text::Wrapping::None),
+            icon(Icon::Overview, 13.5, if app.overview_open { p.text } else { p.muted }),
+            text("Visão Geral").size(11.5).wrapping(text::Wrapping::None),
         ]
         .spacing(5)
         .align_y(Alignment::Center),
     )
-    .padding([5, 8])
-    .style(tab_btn(p, app.overview_open))
+    .height(26)
+    .padding([0, 8])
+    .style(pill_tab(p, app.overview_open))
     .on_press(Message::ToggleOverview);
 
     let panel_btn = button(
         row![
-            icon(Icon::PanelRight, 14.0, if app.panel_open { p.text } else { p.muted }),
+            icon(Icon::PanelRight, 13.5, if app.panel_open { p.text } else { p.muted }),
             text(if app.panel_open { "Painel" } else { "Abrir painel" })
-                .size(12)
+                .size(11.5)
                 .wrapping(text::Wrapping::None),
         ]
         .spacing(5)
         .align_y(Alignment::Center),
     )
-    .padding([5, 8])
-    .style(tab_btn(p, app.panel_open))
+    .height(26)
+    .padding([0, 8])
+    .style(pill_tab(p, app.panel_open))
     .on_press(Message::TogglePanel);
 
     let theme_icon = match app.theme_mode {
@@ -196,14 +226,15 @@ pub fn center_header<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message>
 
     let bar = bar
         .push(fork_btn)
+        .push(fleet_btn)
         .push(overview_btn)
         .push(panel_btn)
         .push(theme_btn)
         .width(Length::Fill);
 
     container(bar)
-        .height(40)
-        .padding([0, 14])
+        .height(36)
+        .padding([0, 10])
         .align_y(Alignment::Center)
         .style(fill(p.bg))
         .into()
@@ -213,6 +244,7 @@ pub fn page_header<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
     let title = match app.page {
         Page::Automations => "Automações",
         Page::Customizations => "Customizações",
+        Page::Plugins => "Plugins",
         Page::Settings => "Configurações",
         Page::Conversation => "Conversa",
     };

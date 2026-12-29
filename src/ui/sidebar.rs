@@ -9,7 +9,8 @@ use crate::state::{
     sidebar_rename_input_id, sidebar_search_input_id, Message, TriageKind, TucanoApp,
 };
 use crate::theme::{
-    bare_input, boxed, chip, fill, icon_btn, row_btn, thin_scroll, Palette, MEDIUM, SEMIBOLD,
+    bare_input, boxed, chip, fill, icon_btn, row_btn, thin_scroll, worktree_card_btn, Palette,
+    MEDIUM, SEMIBOLD,
 };
 use crate::ui::icons::{icon, Icon};
 
@@ -38,34 +39,9 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         .spacing(2)
         .align_y(Alignment::Center),
     )
-    .height(40)
+    .height(36)
     .padding([0, 10])
     .align_y(Alignment::Center);
-
-    let nav_actions = column![
-        sidebar_action(
-            Icon::Plus,
-            "Nova conversa",
-            false,
-            Message::NewConversation,
-            p
-        ),
-        sidebar_action(
-            Icon::Clock,
-            "Automações",
-            app.page == Page::Automations,
-            Message::SetPage(Page::Automations),
-            p,
-        ),
-        sidebar_action(
-            Icon::Sliders,
-            "Customizações",
-            app.page == Page::Customizations,
-            Message::SetPage(Page::Customizations),
-            p,
-        ),
-    ]
-    .spacing(2);
 
     // Compact always-visible conversation filter with clear button when filled.
     let mut filter_row = row![
@@ -78,15 +54,15 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
                 p.muted
             }
         ),
-        text_input("Filtrar conversas...", &app.search_query)
+        text_input("Buscar...", &app.search_query)
             .id(sidebar_search_input_id())
             .on_input(Message::SearchChanged)
-            .padding([2, 2])
-            .size(11.5)
+            .padding([3, 2])
+            .size(12.0)
             .style(bare_input(p))
             .width(Length::Fill),
     ]
-    .spacing(5)
+    .spacing(6)
     .align_y(Alignment::Center);
 
     if !app.search_query.is_empty() {
@@ -100,17 +76,17 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
 
     let filter_box = container(
         container(filter_row)
-            .padding([4, 7])
+            .padding([4, 8])
             .width(Length::Fill)
             .style(boxed(
                 p.surface,
-                if search_active { p.muted } else { p.border },
+                if search_active { p.input_border } else { p.border },
                 8.0,
             )),
     )
     .padding([2, 8]);
 
-    let body = column![top_controls, nav_actions, filter_box].spacing(6);
+    let body = column![top_controls, filter_box].spacing(6);
 
     let projects_hdr = container(
         row![
@@ -599,8 +575,8 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
             triage_col = triage_col.push(
                 button(item_rows)
                     .width(Length::Fill)
-                    .padding([5, 7])
-                    .style(row_btn(p, active))
+                    .padding([6, 8])
+                    .style(worktree_card_btn(p, active))
                     .on_press(Message::SelectConversation(item.conv_id)),
             );
         }
@@ -623,52 +599,15 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         .height(Length::Fill)
         .style(thin_scroll(p));
 
-    let footer = container(sidebar_action(
-        Icon::Settings,
-        "Configurações",
-        app.page == Page::Settings,
-        Message::SetPage(Page::Settings),
-        p,
-    ))
-    .padding([6, 6]);
-
-    let full = column![body, scroll_tree, footer]
+    let full = column![body, scroll_tree]
         .width(Length::Fill)
         .height(Length::Fill);
 
     container(full)
         .width(236)
         .height(Length::Fill)
-        .style(fill(p.sidebar))
+        .style(fill(p.shell_frame))
         .into()
-}
-
-fn sidebar_action<'a>(
-    glyph: Icon,
-    label: &'a str,
-    active: bool,
-    msg: Message,
-    p: Palette,
-) -> Element<'a, Message> {
-    let fg = if active { p.text } else { p.muted };
-    container(
-        button(
-            row![
-                icon(glyph, 14.0, fg),
-                text(label)
-                    .size(13)
-                    .color(if active { p.text } else { p.text_2 }),
-            ]
-            .spacing(9)
-            .align_y(Alignment::Center),
-        )
-        .width(Length::Fill)
-        .padding([6, 10])
-        .style(row_btn(p, active))
-        .on_press(msg),
-    )
-    .padding([0, 6])
-    .into()
 }
 
 fn nav_icon<'a>(glyph: Icon, enabled: bool, msg: Message, p: Palette) -> Element<'a, Message> {

@@ -24,7 +24,7 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         Page::Automations => automations_page(app, p),
         Page::Customizations => customizations_page(app, p),
         Page::Settings => settings_page(app, p),
-        Page::Conversation => column![].into(),
+        Page::Conversation | Page::Plugins => column![].into(),
     };
 
     scrollable(

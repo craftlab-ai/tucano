@@ -106,43 +106,54 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
 }
 
 fn empty_state<'a>(
-    app: &'a TucanoApp,
+    _app: &'a TucanoApp,
     proj_name: &'a str,
     p: Palette,
 ) -> Element<'a, Message> {
-    let proj_path = app.active_cwd().display().to_string();
     let quick_pills = row![
-        button(text("Inspecionar workspace").size(12))
-            .padding([7, 12])
+        button(text("Inspecionar workspace").size(11.5))
+            .padding([6, 11])
             .style(secondary_btn(p))
             .on_press(Message::QuickAction(QuickKind::ScanWorkspace)),
-        button(text("Ver git diff").size(12))
-            .padding([7, 12])
+        button(text("Ver git diff").size(11.5))
+            .padding([6, 11])
             .style(secondary_btn(p))
             .on_press(Message::QuickAction(QuickKind::CheckGit)),
-        button(text("Abrir terminal").size(12))
-            .padding([7, 12])
+        button(text("Abrir terminal").size(11.5))
+            .padding([6, 11])
             .style(secondary_btn(p))
             .on_press(Message::QuickAction(QuickKind::OpenTerminal)),
     ]
     .spacing(8);
 
+    let icon_badge = container(icon(Icon::MessageSquare, 20.0, p.text_2))
+        .width(46)
+        .height(46)
+        .center_x(46)
+        .center_y(46)
+        .style(boxed(p.surface, p.border, 12.0));
+
     container(
         column![
-            image(app.logo_handle.clone()).width(46).height(46),
-            text(format!("Projeto {}", proj_name))
-                .size(20)
+            icon_badge,
+            text("Inicie um chat com Tucano")
+                .size(16)
                 .font(SEMIBOLD)
                 .color(p.text),
-            text(proj_path).size(12).font(MONO).color(p.muted),
+            text(format!(
+                "Peça ao agente para inspecionar código, explicar saídas ou alterar {}.",
+                proj_name
+            ))
+            .size(12.5)
+            .color(p.muted),
             container(quick_pills).padding(Padding {
-                top: 10.0,
+                top: 8.0,
                 right: 0.0,
                 bottom: 0.0,
                 left: 0.0,
             }),
         ]
-        .spacing(8)
+        .spacing(10)
         .align_x(Alignment::Center),
     )
     .width(Length::Fill)
@@ -1182,13 +1193,59 @@ fn composer_box<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
 
     stack_col = stack_col.push(card);
 
+    // Orca-style metadata strip directly below the floating composer.
+    let proj_name = app
+        .active_project()
+        .map(|pr| pr.name.as_str())
+        .unwrap_or("Workspace");
+    let wt_branch = app
+        .active_conversation()
+        .and_then(|c| c.worktree_branch.as_deref())
+        .unwrap_or("local");
+    let account_label = if !app.agy_families.is_empty() {
+        "Conta Google"
+    } else {
+        "Entrar com Google"
+    };
+
+    let meta_strip = row![
+        row![
+            icon(Icon::Folder, 11.5, p.muted),
+            text(proj_name).size(11).color(p.muted),
+            icon(Icon::GitBranch, 11.5, p.muted),
+            text(wt_branch.strip_prefix("tucano/").unwrap_or(wt_branch))
+                .size(11)
+                .font(MONO)
+                .color(p.muted),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center),
+        horizontal_space(),
+        button(
+            row![
+                icon(Icon::User, 11.5, p.muted),
+                text(account_label).size(11).color(p.muted),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
+        )
+        .padding([2, 6])
+        .style(icon_btn(p))
+        .on_press(Message::SetPage(crate::model::Page::Settings)),
+    ]
+    .padding([2, 4])
+    .width(Length::Fill)
+    .align_y(Alignment::Center);
+
+    stack_col = stack_col.push(meta_strip);
+
     container(stack_col)
         .width(Length::Fill)
         .center_x(Length::Fill)
         .padding(Padding {
             top: 4.0,
             right: 24.0,
-            bottom: 16.0,
+            bottom: 10.0,
             left: 24.0,
         })
         .into()

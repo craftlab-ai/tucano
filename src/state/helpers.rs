@@ -70,6 +70,7 @@ fn handle_shortcut_inner(
                 ("b", false) => Some(Message::ToggleSidebar),
                 ("v", true) => Some(Message::PasteImageFromClipboard),
                 ("a", true) => Some(Message::JumpToNextAttention),
+                ("o", true) => Some(Message::ToggleFleet),
                 _ => None,
             };
         }

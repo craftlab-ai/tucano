@@ -102,6 +102,7 @@ pub enum Page {
     Conversation,
     Automations,
     Customizations,
+    Plugins,
     Settings,
 }
 

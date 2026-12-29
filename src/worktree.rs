@@ -411,6 +411,15 @@ pub async fn create_worktree(repo_path: PathBuf, task_name: String) -> Result<Wo
     })
 }
 
+pub fn parse_conflict_files(stdout: &str) -> Vec<String> {
+    stdout
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(ToString::to_string)
+        .collect()
+}
+
 pub async fn merge_worktree(repo_path: PathBuf, branch: String) -> Result<String, String> {
     merge_worktree_into(repo_path, branch, None).await
 }
@@ -453,22 +462,80 @@ pub async fn merge_worktree_into(
         let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
         let detail = if !stderr.is_empty() { stderr } else { stdout };
         let merge_head = run_git(&repo_path, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).await;
-        let aborted_note = if merge_head.is_ok_and(|o| o.status.success()) {
+        let (conflict_note, aborted_note) = if merge_head.is_ok_and(|o| o.status.success()) {
+            let conflicts = run_git(&repo_path, &["diff", "--name-only", "--diff-filter=U"])
+                .await
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| parse_conflict_files(&String::from_utf8_lossy(&o.stdout)))
+                .unwrap_or_default();
+            let c_note = if conflicts.is_empty() {
+                String::new()
+            } else {
+                format!(" Conflitos em: {}.", conflicts.join(", "))
+            };
             let abort = run_git(&repo_path, &["merge", "--abort"]).await;
-            if abort.is_ok_and(|o| o.status.success()) {
+            let a_note = if abort.is_ok_and(|o| o.status.success()) {
                 " Mesclagem abortada automaticamente para preservar o repositório."
             } else {
                 " Não foi possível executar git merge --abort automaticamente."
-            }
+            };
+            (c_note, a_note)
         } else {
-            ""
+            (String::new(), "")
         };
         return Err(format!(
-            "Conflito ou erro ao mesclar '{}': {}{}",
-            branch, detail, aborted_note
+            "Conflito ou erro ao mesclar '{}': {}{}{}",
+            branch, detail, conflict_note, aborted_note
         ));
     }
     Ok(format!("Branch '{}' mesclada com sucesso.", branch))
+}
+
+/// Extrai checks que falharam a partir da saída tabulada de `gh pr checks`.
+pub fn parse_failed_pr_checks(stdout: &str) -> Vec<String> {
+    stdout
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .filter(|l| {
+            let lower = l.to_ascii_lowercase();
+            lower.contains("\tfail\t")
+                || lower.ends_with("\tfail")
+                || lower.contains("fail")
+        })
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// Consulta checks de CI que falharam no PR atual via `gh pr checks`.
+pub async fn fetch_failed_pr_checks(repo_path: PathBuf) -> Result<Vec<String>, String> {
+    let mut cmd = tokio::process::Command::new("gh");
+    cmd.args(["pr", "checks"])
+        .current_dir(&repo_path)
+        .env("GH_PROMPT_DISABLED", "1")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    crate::process_host::apply_no_window_std(cmd.as_std_mut());
+    let out = cmd
+        .output()
+        .await
+        .map_err(|e| format!("Falha ao executar `gh pr checks`: {}", e))?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let failed = parse_failed_pr_checks(&stdout);
+    if !failed.is_empty() {
+        return Ok(failed);
+    }
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            "Nenhum PR ativo ou falha ao consultar checks.".into()
+        } else {
+            stderr
+        });
+    }
+    Ok(Vec::new())
 }
 
 pub async fn remove_worktree(
@@ -641,6 +708,24 @@ branch refs/heads/feat/manual
                 PathBuf::from("C:/wt/orphan-branch"),
                 PathBuf::from("C:/wt/orphan-detached"),
             ]
+        );
+    }
+
+    #[test]
+    fn parses_unmerged_conflict_files() {
+        let sample = "src/main.rs\n\n  src/worktree.rs  \r\n";
+        assert_eq!(
+            parse_conflict_files(sample),
+            vec!["src/main.rs".to_string(), "src/worktree.rs".to_string()]
+        );
+    }
+
+    #[test]
+    fn parses_failed_pr_checks_output() {
+        let sample = "CI / build\tpass\t1m20s\nCI / test\tfail\t45s\nlint\tpending\t0s\n";
+        assert_eq!(
+            parse_failed_pr_checks(sample),
+            vec!["CI / test\tfail\t45s".to_string()]
         );
     }
 }

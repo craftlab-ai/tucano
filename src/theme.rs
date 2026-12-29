@@ -31,6 +31,7 @@ impl ThemeMode {
 
 #[derive(Debug, Clone, Copy)]
 pub struct Palette {
+    pub shell_frame: Color,
     pub bg: Color,
     pub sidebar: Color,
     pub panel: Color,
@@ -38,6 +39,7 @@ pub struct Palette {
     pub hover: Color,
     pub pill: Color,
     pub border: Color,
+    pub input_border: Color,
     pub hairline: Color,
     pub text: Color,
     pub text_2: Color,
@@ -74,14 +76,31 @@ impl Palette {
     pub fn of(mode: ThemeMode) -> Self {
         match mode {
             ThemeMode::Dark => Self {
-                bg: hex(0x0E0F11),
-                sidebar: hex(0x131416),
-                panel: hex(0x101113),
-                surface: hex(0x17181B),
-                hover: hex(0x1E1F23),
-                pill: hex(0x242529),
-                border: hex(0x2A2B30),
-                hairline: hex(0x1F2024),
+                shell_frame: hex(0x131417),
+                bg: hex(0x0B0C0E),
+                sidebar: hex(0x131417),
+                panel: hex(0x0E0F12),
+                surface: hex(0x16171B),
+                hover: hex(0x1E2026),
+                pill: hex(0x23252C),
+                border: Color {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.08,
+                },
+                input_border: Color {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.14,
+                },
+                hairline: Color {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.06,
+                },
                 text: hex(0xE8EAED),
                 text_2: hex(0xC4C7C5),
                 muted: hex(0x9AA0A6),
@@ -109,14 +128,16 @@ impl Palette {
                 stop_fg: hex(0xEF4444),
             },
             ThemeMode::Light => Self {
+                shell_frame: hex(0xF2F3F5),
                 bg: hex(0xFFFFFF),
-                sidebar: hex(0xF6F7F9),
-                panel: hex(0xFAFBFC),
+                sidebar: hex(0xF2F3F5),
+                panel: hex(0xFAFBFD),
                 surface: hex(0xFFFFFF),
-                hover: hex(0xF1F3F4),
-                pill: hex(0xE9EBEF),
+                hover: hex(0xEAECEF),
+                pill: hex(0xE4E7EC),
                 border: hex(0xE2E5E9),
-                hairline: hex(0xECEEF1),
+                input_border: hex(0xD0D5DD),
+                hairline: hex(0xE7EAEE),
                 text: hex(0x1F1F1F),
                 text_2: hex(0x3C4043),
                 muted: hex(0x5F6368),
@@ -172,6 +193,52 @@ pub fn boxed(bg: Color, line: Color, radius: f32) -> impl Fn(&Theme) -> containe
     }
 }
 
+/// Orca-style floating workspace card sitting inside the quiet `shell_frame`.
+pub fn shell_card(bg: Color, p: Palette) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(bg.into()),
+        border: border(p.border, 1.0, 8.0),
+        ..Default::default()
+    }
+}
+
+/// Orca-style rounded pill tab (`radius: 6px`, no heavy underline).
+pub fn pill_tab(p: Palette, active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, s| {
+        let (bg, fg, line) = if active {
+            (p.pill, p.text, p.border)
+        } else if matches!(s, button::Status::Hovered | button::Status::Pressed) {
+            (p.hover, p.text, Color::TRANSPARENT)
+        } else {
+            (Color::TRANSPARENT, p.muted, Color::TRANSPARENT)
+        };
+        btn(Some(bg), fg, line, 6.0)
+    }
+}
+
+/// Compact conversation/worktree card in the left sidebar.
+pub fn worktree_card_btn(
+    p: Palette,
+    active: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, s| {
+        let (bg, line) = if active {
+            (p.surface, p.input_border)
+        } else if matches!(s, button::Status::Hovered | button::Status::Pressed) {
+            (p.hover, p.border)
+        } else {
+            (
+                Color {
+                    a: 0.45,
+                    ..p.surface
+                },
+                Color::TRANSPARENT,
+            )
+        };
+        btn(Some(bg), if active { p.text } else { p.text_2 }, line, 8.0)
+    }
+}
+
 pub fn chip(bg: Color, radius: f32) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(bg.into()),
@@ -183,7 +250,7 @@ pub fn chip(bg: Color, radius: f32) -> impl Fn(&Theme) -> container::Style {
 pub fn composer(p: Palette) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(p.surface.into()),
-        border: border(p.border, 1.0, 18.0),
+        border: border(p.input_border, 1.0, 14.0),
         shadow: Shadow {
             color: Color::from_rgba(0.0, 0.0, 0.0, 0.22),
             offset: Vector::new(0.0, 2.0),
