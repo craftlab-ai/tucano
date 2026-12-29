@@ -10,6 +10,7 @@ use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize}
 use tokio::sync::mpsc;
 
 const MAX_BUFFER_LINES: usize = 2000;
+const MAX_COLS: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnsiColor {
@@ -187,7 +188,11 @@ impl TerminalBuffer {
                         'm' => self.apply_sgr(&seq),
                         'K' => self.erase_in_line(&seq),
                         'G' => {
-                            let col = seq.parse::<usize>().unwrap_or(1).saturating_sub(1);
+                            let col = seq
+                                .parse::<usize>()
+                                .unwrap_or(1)
+                                .saturating_sub(1)
+                                .min(MAX_COLS.saturating_sub(1));
                             self.cursor_col = col;
                         }
                         'J' if seq == "2" || seq == "3" => {
@@ -221,15 +226,21 @@ impl TerminalBuffer {
     }
 
     fn put_printable(&mut self, ch: char) {
+        let max_col = MAX_COLS.saturating_sub(1);
+        if self.cursor_col >= MAX_COLS {
+            self.cursor_col = max_col;
+        }
         if self.cursor_col < self.cur_line.len() {
             self.cur_line[self.cursor_col] = (ch, self.style);
         } else {
-            while self.cur_line.len() < self.cursor_col {
+            while self.cur_line.len() < self.cursor_col && self.cur_line.len() < MAX_COLS {
                 self.cur_line.push((' ', AnsiStyle::default()));
             }
-            self.cur_line.push((ch, self.style));
+            if self.cur_line.len() < MAX_COLS {
+                self.cur_line.push((ch, self.style));
+            }
         }
-        self.cursor_col += 1;
+        self.cursor_col = self.cursor_col.saturating_add(1).min(max_col);
     }
 
     fn commit_line(&mut self) {
@@ -381,6 +392,11 @@ fn pty_stream() -> impl iced::futures::Stream<Item = PtyEvent> {
             tokio::select! {
                 ev = ev_rx.recv() => {
                     if let Some(e) = ev {
+                        if let PtyEvent::Exited { ref key, session_id, .. } = e {
+                            if sessions.get(key).is_some_and(|s| s.session_id == session_id) {
+                                sessions.remove(key);
+                            }
+                        }
                         let _ = out.send(e).await;
                     }
                 }
@@ -638,5 +654,17 @@ mod tests {
         let lines3 = buf.visible_lines();
         assert_eq!(lines3.len(), 1);
         assert_eq!(lines3[0].spans[0].text, "Fresh");
+    }
+
+    #[test]
+    fn clamps_csi_cha_and_bounds_line_growth() {
+        let mut buf = TerminalBuffer::new();
+        buf.feed(b"\x1b[999999999Gx");
+        assert!(buf.cur_line.len() <= MAX_COLS);
+        let lines = buf.visible_lines();
+        assert_eq!(lines.len(), 1);
+        let rendered: String = lines[0].spans.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(rendered.chars().count(), MAX_COLS);
+        assert!(rendered.ends_with('x'));
     }
 }

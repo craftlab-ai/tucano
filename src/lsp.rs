@@ -13,6 +13,10 @@ use tokio::sync::mpsc;
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+const MAX_LSP_CONTENT_LENGTH: usize = 16 * 1024 * 1024;
+const MAX_LSP_HEADER_LINES: usize = 64;
+const MAX_LSP_HEADER_LINE_BYTES: usize = 8192;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LspKind {
     RustAnalyzer,
@@ -326,28 +330,83 @@ pub async fn write_lsp_message<W: AsyncWrite + Unpin>(
         .map_err(|e| format!("Falha ao flush LSP: {}", e))
 }
 
+async fn read_bounded_line<R: AsyncBufRead + Unpin>(
+    r: &mut R,
+    out: &mut Vec<u8>,
+    max_bytes: usize,
+) -> Result<usize, String> {
+    out.clear();
+    loop {
+        let chunk = r
+            .fill_buf()
+            .await
+            .map_err(|e| format!("Falha ao ler header LSP: {}", e))?;
+        if chunk.is_empty() {
+            return Ok(out.len());
+        }
+        if let Some(pos) = chunk.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if out.len() + take > max_bytes {
+                r.consume(take);
+                return Err(format!(
+                    "Linha de header LSP excede o limite ({} bytes).",
+                    max_bytes
+                ));
+            }
+            out.extend_from_slice(&chunk[..take]);
+            r.consume(take);
+            return Ok(out.len());
+        }
+        let len = chunk.len();
+        if out.len() + len > max_bytes {
+            return Err(format!(
+                "Linha de header LSP excede o limite ({} bytes).",
+                max_bytes
+            ));
+        }
+        out.extend_from_slice(chunk);
+        r.consume(len);
+    }
+}
+
 pub async fn read_lsp_message<R: AsyncBufRead + Unpin>(
     r: &mut R,
 ) -> Result<Option<Value>, String> {
     let mut content_length: Option<usize> = None;
-    let mut line = String::new();
+    let mut line_buf = Vec::new();
+    let mut header_lines = 0usize;
 
     loop {
-        line.clear();
-        let n = r
-            .read_line(&mut line)
-            .await
-            .map_err(|e| format!("Falha ao ler header LSP: {}", e))?;
+        header_lines += 1;
+        if header_lines > MAX_LSP_HEADER_LINES {
+            return Err(format!(
+                "Excesso de linhas de header LSP (limite {}).",
+                MAX_LSP_HEADER_LINES
+            ));
+        }
+        let n = read_bounded_line(r, &mut line_buf, MAX_LSP_HEADER_LINE_BYTES).await?;
         if n == 0 {
             return Ok(None);
         }
+        let line = std::str::from_utf8(&line_buf)
+            .map_err(|_| "Header LSP contém UTF-8 inválido.".to_string())?;
         let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
         if trimmed.is_empty() {
             break;
         }
         if let Some((k, v)) = trimmed.split_once(':') {
             if k.trim().eq_ignore_ascii_case("Content-Length") {
-                content_length = v.trim().parse::<usize>().ok();
+                let parsed = v
+                    .trim()
+                    .parse::<u64>()
+                    .map_err(|_| "Header Content-Length LSP inválido.".to_string())?;
+                if parsed > MAX_LSP_CONTENT_LENGTH as u64 {
+                    return Err(format!(
+                        "Content-Length LSP excede o limite ({} > {} bytes).",
+                        parsed, MAX_LSP_CONTENT_LENGTH
+                    ));
+                }
+                content_length = Some(parsed as usize);
             }
         }
     }
@@ -355,6 +414,12 @@ pub async fn read_lsp_message<R: AsyncBufRead + Unpin>(
     let Some(len) = content_length else {
         return Err("Mensagem LSP sem header Content-Length.".into());
     };
+    if len > MAX_LSP_CONTENT_LENGTH {
+        return Err(format!(
+            "Content-Length LSP excede o limite ({} > {} bytes).",
+            len, MAX_LSP_CONTENT_LENGTH
+        ));
+    }
     let mut buf = vec![0u8; len];
     r.read_exact(&mut buf)
         .await
@@ -449,7 +514,9 @@ fn route_lsp_command<F>(
 {
     match &cmd {
         LspCommand::ShutdownAll => {
-            workers.clear();
+            for (_, tx) in workers.drain() {
+                let _ = tx.send(LspCommand::ShutdownAll);
+            }
         }
         LspCommand::DidClose { root, kind, .. } => {
             let key = (*kind, root.clone());
@@ -574,7 +641,52 @@ async fn run_lsp_worker(
 
     run_lsp_loop(kind, root, &mut stdin, &mut reader, &mut cmd_rx, &out).await;
 
-    let _ = child.kill().await;
+    if tokio::time::timeout(std::time::Duration::from_millis(200), child.wait())
+        .await
+        .is_err()
+    {
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+    }
+}
+
+async fn graceful_lsp_shutdown<W: AsyncWrite + Unpin, R: AsyncBufRead + Unpin>(
+    stdin: &mut W,
+    reader: &mut R,
+    shutdown_id: u64,
+) {
+    let req = json!({
+        "jsonrpc": "2.0",
+        "id": shutdown_id,
+        "method": "shutdown",
+        "params": Value::Null
+    });
+    if write_lsp_message(stdin, &req).await.is_err() {
+        return;
+    }
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(500);
+    loop {
+        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if rem.is_zero() {
+            break;
+        }
+        match tokio::time::timeout(rem, read_lsp_message(reader)).await {
+            Ok(Ok(Some(msg))) => {
+                if msg.get("id").and_then(Value::as_u64) == Some(shutdown_id) {
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+    let _ = write_lsp_message(
+        stdin,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "exit"
+        }),
+    )
+    .await;
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -602,8 +714,17 @@ async fn run_lsp_loop<W: AsyncWrite + Unpin, R: AsyncBufRead + Unpin>(
         tokio::select! {
             cmd_opt = cmd_rx.recv() => {
                 let Some(c) = cmd_opt else {
+                    if initialized {
+                        graceful_lsp_shutdown(stdin, reader, next_id).await;
+                    }
                     break;
                 };
+                if matches!(c, LspCommand::ShutdownAll) {
+                    if initialized {
+                        graceful_lsp_shutdown(stdin, reader, next_id).await;
+                    }
+                    break;
+                }
                 if !initialized {
                     pre_init.push_back(c);
                     continue;
@@ -898,8 +1019,16 @@ pub fn parse_definition_locations(result: &Value) -> Vec<LspLocation> {
         };
         let path = file_uri_to_path(uri)?;
         let start = range.get("start")?;
-        let line = start.get("line").and_then(Value::as_u64).unwrap_or(0) as u32;
-        let character = start.get("character").and_then(Value::as_u64).unwrap_or(0) as u32;
+        let line = start
+            .get("line")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            .min(u32::MAX as u64) as u32;
+        let character = start
+            .get("character")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            .min(u32::MAX as u64) as u32;
         Some(LspLocation { path, line, character })
     }
     if let Some(arr) = result.as_array() {
@@ -1014,10 +1143,16 @@ pub fn parse_workspace_edit(result: &Value) -> Vec<LspFileTextEdit> {
         let start = range.get("start")?;
         let end = range.get("end")?;
         Some(LspTextEdit {
-            start_line: start.get("line").and_then(Value::as_u64)? as u32,
-            start_char: start.get("character").and_then(Value::as_u64)? as u32,
-            end_line: end.get("line").and_then(Value::as_u64)? as u32,
-            end_char: end.get("character").and_then(Value::as_u64)? as u32,
+            start_line: start.get("line").and_then(Value::as_u64)?.min(u32::MAX as u64) as u32,
+            start_char: start
+                .get("character")
+                .and_then(Value::as_u64)?
+                .min(u32::MAX as u64) as u32,
+            end_line: end.get("line").and_then(Value::as_u64)?.min(u32::MAX as u64) as u32,
+            end_char: end
+                .get("character")
+                .and_then(Value::as_u64)?
+                .min(u32::MAX as u64) as u32,
             new_text: val.get("newText").and_then(Value::as_str)?.to_string(),
         })
     }
@@ -1081,11 +1216,14 @@ pub fn apply_lsp_text_edits(content: &str, edits: &[LspTextEdit]) -> String {
         let start = line_starts[l];
         let end = line_starts.get(l + 1).copied().unwrap_or(content.len());
         let slice = &content[start..end];
+        let target_utf16 = col as usize;
+        let mut utf16_off = 0usize;
         let mut byte_off = 0usize;
-        for (i, ch) in slice.chars().enumerate() {
-            if i == col as usize {
+        for ch in slice.chars() {
+            if utf16_off >= target_utf16 {
                 return start + byte_off;
             }
+            utf16_off += ch.len_utf16();
             byte_off += ch.len_utf8();
         }
         start + byte_off
@@ -1099,10 +1237,20 @@ pub fn apply_lsp_text_edits(content: &str, edits: &[LspTextEdit]) -> String {
             (s.min(en), s.max(en), e.new_text.as_str())
         })
         .collect();
-    ranges.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    ranges.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+
+    let mut non_overlapping: Vec<(usize, usize, &str)> = Vec::with_capacity(ranges.len());
+    let mut last_end = 0usize;
+    for (s, e, replacement) in ranges {
+        if !non_overlapping.is_empty() && s < last_end {
+            continue;
+        }
+        last_end = e;
+        non_overlapping.push((s, e, replacement));
+    }
 
     let mut out = content.to_string();
-    for (s, e, replacement) in ranges {
+    for (s, e, replacement) in non_overlapping.into_iter().rev() {
         if s <= e && e <= out.len() {
             out.replace_range(s..e, replacement);
         }
@@ -1309,5 +1457,68 @@ mod tests {
         assert_eq!(ws_edits.len(), 1);
         let updated = apply_lsp_text_edits("fn foo() {}\nlet foo = 1;\n", &ws_edits[0].edits);
         assert_eq!(updated, "fn bar() {}\nlet bar = 1;\n");
+    }
+
+    #[tokio::test]
+    async fn rejects_oversized_content_length_and_headers() {
+        let huge = format!("Content-Length: {}\r\n\r\n", MAX_LSP_CONTENT_LENGTH as u64 + 1);
+        let mut reader = BufReader::new(std::io::Cursor::new(huge.into_bytes()));
+        assert!(read_lsp_message(&mut reader).await.is_err());
+
+        let absurd = b"Content-Length: 999999999999\r\n\r\n";
+        let mut reader2 = BufReader::new(std::io::Cursor::new(absurd.as_slice()));
+        assert!(read_lsp_message(&mut reader2).await.is_err());
+
+        let mut many_headers = String::new();
+        for i in 0..=MAX_LSP_HEADER_LINES {
+            many_headers.push_str(&format!("X-H-{}: v\r\n", i));
+        }
+        many_headers.push_str("\r\n");
+        let mut reader3 = BufReader::new(std::io::Cursor::new(many_headers.into_bytes()));
+        assert!(read_lsp_message(&mut reader3).await.is_err());
+
+        let long_line = format!("X-Big: {}\r\n\r\n", "a".repeat(MAX_LSP_HEADER_LINE_BYTES + 1));
+        let mut reader4 = BufReader::new(std::io::Cursor::new(long_line.into_bytes()));
+        assert!(read_lsp_message(&mut reader4).await.is_err());
+    }
+
+    #[test]
+    fn apply_lsp_text_edits_uses_utf16_offsets_and_skips_overlaps() {
+        // "let s = \"🦀\"; let foo = 1;"
+        // '🦀' occupies 2 UTF-16 code units (4 UTF-8 bytes), so "foo" starts at UTF-16 col 18.
+        let line = "let s = \"🦀\"; let foo = 1;";
+        let updated = apply_lsp_text_edits(
+            line,
+            &[LspTextEdit {
+                start_line: 0,
+                start_char: 18,
+                end_line: 0,
+                end_char: 21,
+                new_text: "bar".into(),
+            }],
+        );
+        assert_eq!(updated, "let s = \"🦀\"; let bar = 1;");
+
+        // Overlapping edits: second edit starts before the first ends and must be skipped safely.
+        let overlap = apply_lsp_text_edits(
+            "abcdef",
+            &[
+                LspTextEdit {
+                    start_line: 0,
+                    start_char: 1,
+                    end_line: 0,
+                    end_char: 4,
+                    new_text: "X".into(),
+                },
+                LspTextEdit {
+                    start_line: 0,
+                    start_char: 2,
+                    end_line: 0,
+                    end_char: 5,
+                    new_text: "Y".into(),
+                },
+            ],
+        );
+        assert_eq!(overlap, "aXef");
     }
 }

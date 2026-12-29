@@ -7,11 +7,14 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use serde_json::{json, Value};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+const MAX_WS_FRAME_BYTES: usize = 32 * 1024 * 1024;
+const CDP_IO_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BrowserViewport {
@@ -97,17 +100,40 @@ pub fn normalize_url(raw: &str) -> Result<String, String> {
         let normalized = as_path.to_string_lossy().replace('\\', "/");
         return Ok(format!("file:///{}", normalized.trim_start_matches('/')));
     }
-    if trimmed.contains("localhost") || trimmed.starts_with("127.0.0.1") {
+    let authority = trimmed.split(['/', '?', '#']).next().unwrap_or(trimmed);
+    let host = authority
+        .split(':')
+        .next()
+        .unwrap_or(authority)
+        .to_ascii_lowercase();
+    if host == "localhost" || host == "127.0.0.1" {
         return Ok(format!("http://{}", trimmed));
     }
     Ok(format!("https://{}", trimmed))
 }
 
-fn encode_ws_text_frame(payload: &[u8]) -> Vec<u8> {
-    let mask: [u8; 4] = [0x37, 0xFA, 0x21, 0x3D];
+fn generate_ws_mask() -> [u8; 4] {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let mut hasher = RandomState::new().build_hasher();
+    hasher.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    hasher.write_u64(nanos);
+    let h = hasher.finish();
+    (h as u32 ^ (h >> 32) as u32).to_ne_bytes()
+}
+
+fn encode_ws_frame(opcode: u8, payload: &[u8]) -> Vec<u8> {
+    let mask = generate_ws_mask();
     let len = payload.len();
     let mut out = Vec::with_capacity(len + 14);
-    out.push(0x81);
+    out.push(0x80 | (opcode & 0x0F));
     if len < 126 {
         out.push(0x80 | (len as u8));
     } else if len <= u16::MAX as usize {
@@ -124,108 +150,199 @@ fn encode_ws_text_frame(payload: &[u8]) -> Vec<u8> {
     out
 }
 
-async fn read_ws_text_frame(stream: &mut TcpStream) -> Result<Option<String>, String> {
-    let mut hdr = [0u8; 2];
-    stream
-        .read_exact(&mut hdr)
-        .await
-        .map_err(|e| format!("Erro lendo cabeçalho WS: {}", e))?;
-    let opcode = hdr[0] & 0x0F;
-    let masked = (hdr[1] & 0x80) != 0;
-    let mut len = (hdr[1] & 0x7F) as usize;
-    if len == 126 {
-        let mut ext = [0u8; 2];
+fn encode_ws_text_frame(payload: &[u8]) -> Vec<u8> {
+    encode_ws_frame(0x1, payload)
+}
+
+async fn read_ws_text_frame<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+) -> Result<Option<String>, String> {
+    let mut frag_buf: Option<Vec<u8>> = None;
+
+    loop {
+        let mut hdr = [0u8; 2];
         stream
-            .read_exact(&mut ext)
+            .read_exact(&mut hdr)
             .await
-            .map_err(|e| format!("Erro lendo tamanho WS16: {}", e))?;
-        len = u16::from_be_bytes(ext) as usize;
-    } else if len == 127 {
-        let mut ext = [0u8; 8];
+            .map_err(|e| format!("Erro lendo cabeçalho WS: {}", e))?;
+        let fin = (hdr[0] & 0x80) != 0;
+        let opcode = hdr[0] & 0x0F;
+        let masked = (hdr[1] & 0x80) != 0;
+        let len_u64 = match hdr[1] & 0x7F {
+            126 => {
+                let mut ext = [0u8; 2];
+                stream
+                    .read_exact(&mut ext)
+                    .await
+                    .map_err(|e| format!("Erro lendo tamanho WS16: {}", e))?;
+                u16::from_be_bytes(ext) as u64
+            }
+            127 => {
+                let mut ext = [0u8; 8];
+                stream
+                    .read_exact(&mut ext)
+                    .await
+                    .map_err(|e| format!("Erro lendo tamanho WS64: {}", e))?;
+                u64::from_be_bytes(ext)
+            }
+            n => n as u64,
+        };
+        if len_u64 > MAX_WS_FRAME_BYTES as u64 {
+            return Err(format!(
+                "Frame WS excede o limite ({} > {} bytes).",
+                len_u64, MAX_WS_FRAME_BYTES
+            ));
+        }
+        let len = len_u64 as usize;
+
+        if opcode == 0x0 {
+            if let Some(ref acc) = frag_buf {
+                if acc
+                    .len()
+                    .checked_add(len)
+                    .is_none_or(|total| total > MAX_WS_FRAME_BYTES)
+                {
+                    return Err(format!(
+                        "Mensagem WS fragmentada excede o limite ({} bytes).",
+                        MAX_WS_FRAME_BYTES
+                    ));
+                }
+            }
+        }
+
+        let mut mask = [0u8; 4];
+        if masked {
+            stream
+                .read_exact(&mut mask)
+                .await
+                .map_err(|e| format!("Erro lendo máscara WS: {}", e))?;
+        }
+        let mut payload = vec![0u8; len];
         stream
-            .read_exact(&mut ext)
+            .read_exact(&mut payload)
             .await
-            .map_err(|e| format!("Erro lendo tamanho WS64: {}", e))?;
-        len = u64::from_be_bytes(ext) as usize;
-    }
-    let mut mask = [0u8; 4];
-    if masked {
-        stream
-            .read_exact(&mut mask)
-            .await
-            .map_err(|e| format!("Erro lendo máscara WS: {}", e))?;
-    }
-    let mut payload = vec![0u8; len];
-    stream
-        .read_exact(&mut payload)
-        .await
-        .map_err(|e| format!("Erro lendo payload WS: {}", e))?;
-    if masked {
-        for (i, b) in payload.iter_mut().enumerate() {
-            *b ^= mask[i % 4];
+            .map_err(|e| format!("Erro lendo payload WS: {}", e))?;
+        if masked {
+            for (i, b) in payload.iter_mut().enumerate() {
+                *b ^= mask[i % 4];
+            }
+        }
+
+        match opcode {
+            0x8 => return Err("Conexão CDP encerrada pelo navegador.".into()),
+            0x9 => {
+                let pong_payload = &payload[..payload.len().min(125)];
+                let pong = encode_ws_frame(0xA, pong_payload);
+                stream
+                    .write_all(&pong)
+                    .await
+                    .map_err(|e| format!("Erro enviando Pong WS: {}", e))?;
+                stream
+                    .flush()
+                    .await
+                    .map_err(|e| format!("Erro no flush Pong WS: {}", e))?;
+            }
+            0xA => {}
+            0x1 => {
+                if frag_buf.is_some() {
+                    return Err("Frame de texto WS recebido durante mensagem fragmentada.".into());
+                }
+                if fin {
+                    return Ok(Some(String::from_utf8_lossy(&payload).into_owned()));
+                }
+                frag_buf = Some(payload);
+            }
+            0x0 => {
+                let Some(ref mut acc) = frag_buf else {
+                    return Err("Frame de continuação WS sem fragmento inicial.".into());
+                };
+                acc.extend_from_slice(&payload);
+                if fin {
+                    let full = frag_buf.take().unwrap_or_default();
+                    return Ok(Some(String::from_utf8_lossy(&full).into_owned()));
+                }
+            }
+            _ if frag_buf.is_some() => {
+                return Err("Frame de dados WS intercalado durante mensagem fragmentada.".into());
+            }
+            _ => return Ok(None),
         }
     }
-    if opcode == 0x8 {
-        return Err("Conexão CDP encerrada pelo navegador.".into());
-    }
-    if opcode == 0x1 {
-        return Ok(Some(String::from_utf8_lossy(&payload).into_owned()));
-    }
-    Ok(None)
 }
 
 async fn http_get_localhost(port: u16, path: &str) -> Result<String, String> {
-    let mut stream = TcpStream::connect(("127.0.0.1", port))
+    let mut stream = tokio::time::timeout(CDP_IO_TIMEOUT, TcpStream::connect(("127.0.0.1", port)))
         .await
+        .map_err(|_| "Timeout ao conectar CDP HTTP.".to_string())?
         .map_err(|e| format!("Falha ao conectar CDP HTTP: {}", e))?;
     let req = format!(
         "GET {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
         path, port
     );
-    stream
-        .write_all(req.as_bytes())
-        .await
-        .map_err(|e| format!("Falha enviando GET CDP: {}", e))?;
+    tokio::time::timeout(CDP_IO_TIMEOUT, async {
+        stream
+            .write_all(req.as_bytes())
+            .await
+            .map_err(|e| format!("Falha enviando GET CDP: {}", e))?;
+        stream
+            .flush()
+            .await
+            .map_err(|e| format!("Falha no flush GET CDP: {}", e))
+    })
+    .await
+    .map_err(|_| "Timeout enviando GET CDP.".to_string())??;
     let mut buf = Vec::new();
-    stream
-        .read_to_end(&mut buf)
+    tokio::time::timeout(CDP_IO_TIMEOUT, stream.read_to_end(&mut buf))
         .await
+        .map_err(|_| "Timeout lendo GET CDP.".to_string())?
         .map_err(|e| format!("Falha lendo GET CDP: {}", e))?;
     let text = String::from_utf8_lossy(&buf);
     Ok(text.split("\r\n\r\n").nth(1).unwrap_or("").to_string())
 }
 
 async fn connect_cdp_ws(port: u16, ws_path: &str) -> Result<TcpStream, String> {
-    let mut stream = TcpStream::connect(("127.0.0.1", port))
+    let mut stream = tokio::time::timeout(CDP_IO_TIMEOUT, TcpStream::connect(("127.0.0.1", port)))
         .await
+        .map_err(|_| "Timeout ao conectar WS CDP.".to_string())?
         .map_err(|e| format!("Falha ao conectar WS CDP: {}", e))?;
     let req = format!(
         "GET {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
         ws_path, port
     );
-    stream
-        .write_all(req.as_bytes())
-        .await
-        .map_err(|e| format!("Falha no handshake WS CDP: {}", e))?;
+    tokio::time::timeout(CDP_IO_TIMEOUT, async {
+        stream
+            .write_all(req.as_bytes())
+            .await
+            .map_err(|e| format!("Falha no handshake WS CDP: {}", e))?;
+        stream
+            .flush()
+            .await
+            .map_err(|e| format!("Falha no flush handshake WS CDP: {}", e))
+    })
+    .await
+    .map_err(|_| "Timeout enviando handshake WS CDP.".to_string())??;
 
     let mut header_buf = Vec::new();
     let mut byte = [0u8; 1];
-    while !header_buf.ends_with(b"\r\n\r\n") {
-        stream
-            .read_exact(&mut byte)
-            .await
-            .map_err(|e| format!("Handshake WS incompleto: {}", e))?;
-        header_buf.push(byte[0]);
-        if header_buf.len() > 8192 {
-            return Err("Cabeçalho WS excessivo.".into());
+    tokio::time::timeout(CDP_IO_TIMEOUT, async {
+        while !header_buf.ends_with(b"\r\n\r\n") {
+            stream
+                .read_exact(&mut byte)
+                .await
+                .map_err(|e| format!("Handshake WS incompleto: {}", e))?;
+            header_buf.push(byte[0]);
+            if header_buf.len() > 8192 {
+                return Err("Cabeçalho WS excessivo.".to_string());
+            }
         }
-    }
+        Ok(())
+    })
+    .await
+    .map_err(|_| "Timeout lendo handshake WS CDP.".to_string())??;
     let hdr_str = String::from_utf8_lossy(&header_buf);
-    if !hdr_str.contains("101") {
-        return Err(format!(
-            "Upgrade WS recusado: {}",
-            hdr_str.lines().next().unwrap_or("")
-        ));
+    let status_line = hdr_str.lines().next().unwrap_or("");
+    if !status_line.starts_with("HTTP/1.1 101") {
+        return Err(format!("Upgrade WS recusado: {}", status_line));
     }
     Ok(stream)
 }
@@ -252,6 +369,9 @@ async fn cdp_call(
     ws.write_all(&encode_ws_text_frame(payload.as_bytes()))
         .await
         .map_err(|e| format!("Erro enviando comando CDP '{}': {}", method, e))?;
+    ws.flush()
+        .await
+        .map_err(|e| format!("Erro no flush CDP '{}': {}", method, e))?;
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
     loop {
@@ -275,6 +395,35 @@ async fn cdp_call(
     }
 }
 
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+async fn wait_for_load_event(ws: &mut TcpStream, timeout: Duration) {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if rem.is_zero() {
+            break;
+        }
+        match tokio::time::timeout(rem, read_ws_text_frame(ws)).await {
+            Ok(Ok(Some(text))) => {
+                if let Ok(msg) = serde_json::from_str::<Value>(&text) {
+                    if msg.get("method").and_then(Value::as_str) == Some("Page.loadEventFired") {
+                        break;
+                    }
+                }
+            }
+            Ok(Ok(None)) => continue,
+            Ok(Err(_)) | Err(_) => break,
+        }
+    }
+}
+
 /// Captura um preview PNG real de uma URL via Edge/Chrome headless (CDP).
 pub async fn capture_page_preview(
     raw_url: String,
@@ -288,6 +437,7 @@ pub async fn capture_page_preview(
     let port = pick_free_port().await?;
     let user_data_dir =
         std::env::temp_dir().join(format!("tucano-cdp-{}-{}", std::process::id(), port));
+    let temp_dir_guard = TempDirGuard(user_data_dir.clone());
 
     let mut cmd = tokio::process::Command::new(&bin);
     cmd.args([
@@ -350,7 +500,7 @@ pub async fn capture_page_preview(
         )
         .await;
         cdp_call(&mut ws, 3, "Page.navigate", json!({ "url": url })).await?;
-        tokio::time::sleep(Duration::from_millis(800)).await;
+        wait_for_load_event(&mut ws, Duration::from_secs(3)).await;
         let shot = cdp_call(
             &mut ws,
             4,
@@ -374,7 +524,8 @@ pub async fn capture_page_preview(
     .await;
 
     let _ = child.kill().await;
-    let _ = std::fs::remove_dir_all(&user_data_dir);
+    let _ = child.wait().await;
+    drop(temp_dir_guard);
     result
 }
 
@@ -392,7 +543,63 @@ mod tests {
             normalize_url("localhost:3000").unwrap(),
             "http://localhost:3000"
         );
+        assert_eq!(
+            normalize_url("mylocalhost.com").unwrap(),
+            "https://mylocalhost.com"
+        );
+        assert_eq!(
+            normalize_url("example.com/localhost").unwrap(),
+            "https://example.com/localhost"
+        );
         assert!(normalize_url("   ").is_err());
+    }
+
+    #[tokio::test]
+    async fn reads_fragmented_ws_text_frame_and_replies_pong() {
+        let (mut client, mut server) = tokio::io::duplex(1024);
+
+        let write_task = tokio::spawn(async move {
+            // Fragment 1: FIN=0, opcode=0x1 ("hel")
+            server.write_all(&[0x01, 0x03]).await.unwrap();
+            server.write_all(b"hel").await.unwrap();
+            // Interleaved Ping: FIN=1, opcode=0x9 ("hi")
+            server.write_all(&[0x89, 0x02]).await.unwrap();
+            server.write_all(b"hi").await.unwrap();
+            // Fragment 2: FIN=1, opcode=0x0 ("lo")
+            server.write_all(&[0x80, 0x02]).await.unwrap();
+            server.write_all(b"lo").await.unwrap();
+            server.flush().await.unwrap();
+
+            // Expect masked Pong frame with payload "hi".
+            let mut hdr = [0u8; 2];
+            server.read_exact(&mut hdr).await.unwrap();
+            assert_eq!(hdr[0], 0x8A);
+            assert_eq!(hdr[1], 0x82);
+            let mut mask = [0u8; 4];
+            server.read_exact(&mut mask).await.unwrap();
+            let mut payload = [0u8; 2];
+            server.read_exact(&mut payload).await.unwrap();
+            for (i, b) in payload.iter_mut().enumerate() {
+                *b ^= mask[i % 4];
+            }
+            assert_eq!(&payload, b"hi");
+        });
+
+        let msg = read_ws_text_frame(&mut client).await.unwrap();
+        assert_eq!(msg.as_deref(), Some("hello"));
+        write_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn rejects_ws_frame_exceeding_max_size() {
+        let (mut client, mut server) = tokio::io::duplex(64);
+        let huge_len = (MAX_WS_FRAME_BYTES as u64) + 1;
+        server.write_all(&[0x81, 127]).await.unwrap();
+        server.write_all(&huge_len.to_be_bytes()).await.unwrap();
+        server.flush().await.unwrap();
+
+        let err = read_ws_text_frame(&mut client).await.unwrap_err();
+        assert!(err.contains("excede o limite"));
     }
 
     #[test]
