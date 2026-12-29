@@ -564,7 +564,7 @@ fn launch_interactive(bin: &Path, subcommand: &str) -> Result<(), String> {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| format!("Falha ao abrir janela para `agy {}`: {}", subcommand, e))?;
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(target_os = "windows"))]
     {
