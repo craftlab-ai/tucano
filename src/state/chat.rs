@@ -245,6 +245,18 @@ impl TucanoApp {
         images: Vec<AttachedImage>,
         mentions: Vec<MentionTarget>,
     ) -> Task<Message> {
+        self.dispatch_prompt_inner(conv_id, raw_prompt, images, mentions, None, true)
+    }
+
+    pub(super) fn dispatch_prompt_inner(
+        &mut self,
+        conv_id: usize,
+        raw_prompt: String,
+        images: Vec<AttachedImage>,
+        mentions: Vec<MentionTarget>,
+        mode_override: Option<Mode>,
+        persist: bool,
+    ) -> Task<Message> {
         if self.runtimes.get(&conv_id).is_some_and(|r| r.running) {
             return Task::none();
         }
@@ -252,6 +264,7 @@ impl TucanoApp {
         if raw_prompt.is_empty() && images.is_empty() {
             return Task::none();
         }
+        let mut effective_mode = mode_override.unwrap_or(self.mode);
 
         if images.is_empty() {
             if raw_prompt.eq_ignore_ascii_case("/clear") {
@@ -282,7 +295,9 @@ impl TucanoApp {
                     rt.pending_questions = None;
                     rt.dismissed_question_msg_id = None;
                 }
-                self.persist_state();
+                if persist {
+                    self.persist_state();
+                }
                 self.ensure_session_for_conv(conv_id);
                 return Task::none();
             }
@@ -292,7 +307,10 @@ impl TucanoApp {
             }
 
             if raw_prompt.eq_ignore_ascii_case("/plan") {
-                self.mode = Mode::Plan;
+                if mode_override.is_none() {
+                    self.mode = Mode::Plan;
+                    self.composer_notice = Some("Modo alterado para Planejar.".into());
+                }
                 let sid_opt = self
                     .conversations
                     .iter()
@@ -307,16 +325,24 @@ impl TucanoApp {
                         value: Mode::Plan.acp_id().into(),
                     });
                 }
-                self.composer_notice = Some("Modo alterado para Planejar.".into());
-                self.persist_state();
+                if persist {
+                    self.persist_state();
+                }
                 return Task::none();
             }
 
-            if raw_prompt.len() > 5
-                && raw_prompt[..5].eq_ignore_ascii_case("/plan")
-                && raw_prompt.as_bytes()[5].is_ascii_whitespace()
+            if raw_prompt
+                .get(..5)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("/plan"))
+                && raw_prompt
+                    .as_bytes()
+                    .get(5)
+                    .is_some_and(|b| b.is_ascii_whitespace())
             {
-                self.mode = Mode::Plan;
+                effective_mode = Mode::Plan;
+                if mode_override.is_none() {
+                    self.mode = Mode::Plan;
+                }
                 let sid_opt = self
                     .conversations
                     .iter()
@@ -331,7 +357,9 @@ impl TucanoApp {
                         value: Mode::Plan.acp_id().into(),
                     });
                 }
-                self.persist_state();
+                if persist {
+                    self.persist_state();
+                }
             }
 
             if let Some(wt_arg) = raw_prompt.strip_prefix("/worktree") {
@@ -412,7 +440,7 @@ impl TucanoApp {
             let user_msg_id = self.alloc_id();
             let agent_msg_id = self.alloc_id();
             let now = Local::now();
-            let mode = self.mode;
+            let mode = effective_mode;
             if let Some(conv) = self.conversations.iter_mut().find(|c| c.id == conv_id) {
                 conv.messages.push(ChatMessage {
                     id: user_msg_id,
@@ -444,7 +472,7 @@ impl TucanoApp {
         let user_msg_id = self.alloc_id();
         let agent_msg_id = self.alloc_id();
         let now = Local::now();
-        let mode = self.mode;
+        let mode = effective_mode;
 
         let existing_sid =
             if let Some(conv) = self.conversations.iter_mut().find(|c| c.id == conv_id) {
@@ -508,7 +536,9 @@ impl TucanoApp {
                 rt.dismissed_question_msg_id = pq.source_msg_id;
             }
         }
-        self.persist_state();
+        if persist {
+            self.persist_state();
+        }
 
         if let Some(sid) = existing_sid {
             let worker_key = self.worker_key_for_conv(conv_id);
@@ -521,7 +551,13 @@ impl TucanoApp {
             if let Some(rt) = self.runtimes.get_mut(&conv_id) {
                 rt.queued_prompt = Some(payload);
             }
-            self.ensure_session_for_conv(conv_id);
+            if effective_mode != self.mode {
+                let prev_mode = std::mem::replace(&mut self.mode, effective_mode);
+                self.ensure_session_for_conv(conv_id);
+                self.mode = prev_mode;
+            } else {
+                self.ensure_session_for_conv(conv_id);
+            }
         }
 
         Task::none()

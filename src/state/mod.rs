@@ -1289,7 +1289,7 @@ impl TucanoApp {
         }
     }
 
-    fn persist_state(&self) {
+    fn persist_state(&mut self) {
         let theme_mode = match self.theme_mode {
             ThemeMode::Dark => "dark",
             ThemeMode::Light => "light",
@@ -1363,7 +1363,9 @@ impl TucanoApp {
             active_conversation_id: self.active_conversation_id,
         };
 
-        let _ = save_state_to(&self.state_path, &state);
+        if let Err(e) = save_state_to(&self.state_path, &state) {
+            self.composer_notice = Some(format!("Falha ao salvar estado: {}", e));
+        }
     }
 
     fn rebuild_tree(&mut self) {
@@ -4012,6 +4014,9 @@ impl TucanoApp {
         let Some(task_clone) = self.scheduled_tasks.iter().find(|t| t.id == task_id).cloned() else {
             return Task::none();
         };
+        if task_clone.prompt.trim().is_empty() {
+            return Task::none();
+        }
         let target_proj_id = if self.projects.iter().any(|p| p.id == task_clone.project_id) {
             task_clone.project_id
         } else {
@@ -4038,18 +4043,35 @@ impl TucanoApp {
         };
         self.conversations.insert(0, conv);
         self.active_conversation_id = conv_id;
+        self.page = Page::Conversation;
+
+        let task_mode = Mode::from_acp_id(&task_clone.mode);
+        let dispatch_task = self.dispatch_prompt_inner(
+            conv_id,
+            task_clone.prompt,
+            Vec::new(),
+            Vec::new(),
+            Some(task_mode),
+            false,
+        );
+        let started = self.runtimes.get(&conv_id).is_some_and(|r| r.running);
+        let status = if started {
+            "Disparado"
+        } else if !self.agy_available {
+            "CLI agy indisponível"
+        } else {
+            "Não disparado"
+        };
 
         if let Some(slot) = self.scheduled_tasks.iter_mut().find(|t| t.id == task_id) {
             slot.last_run = Some(now.format("%d/%m %H:%M").to_string());
             slot.last_triggered_minute = Some(minute_key(now));
-            slot.last_status = Some("Disparado".into());
+            slot.last_status = Some(status.into());
             slot.last_conversation_id = Some(conv_id);
         }
         self.persist_state();
 
-        self.page = Page::Conversation;
-        self.composer_input = task_clone.prompt;
-        self.handle_send_prompt()
+        dispatch_task
     }
 
 }

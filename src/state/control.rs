@@ -4,7 +4,37 @@ use iced::Task;
 
 use super::*;
 
+fn normalize_display_path(p: PathBuf) -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(s) = p.to_str() {
+            if let Some(rest) = s.strip_prefix(r"\\?\") {
+                if !rest.starts_with(r"UNC\") {
+                    return PathBuf::from(rest);
+                }
+            }
+        }
+    }
+    p
+}
+
 impl TucanoApp {
+    fn is_path_inside_workspaces(&self, canon_file: &std::path::Path) -> bool {
+        let mut roots: Vec<PathBuf> = self.projects.iter().map(|p| p.path.clone()).collect();
+        for conv in &self.conversations {
+            if let Some(wt) = &conv.worktree_path {
+                roots.push(wt.clone());
+            }
+        }
+        roots.push(self.active_cwd());
+
+        roots.into_iter().any(|root| {
+            std::fs::canonicalize(root)
+                .map(|canon_root| canon_file.starts_with(&canon_root))
+                .unwrap_or(false)
+        })
+    }
+
     pub(super) fn handle_control_request(&mut self, req: crate::control::ControlRequest) -> Task<Message> {
         use serde_json::{json, Value};
 
@@ -131,6 +161,7 @@ impl TucanoApp {
                         });
                         let conv_id = self.create_new_conversation(id);
                         task = self.switch_to_conversation(conv_id, true);
+                        self.persist_state();
                         Ok(json!({
                             "project_id": id,
                             "name": name,
@@ -184,7 +215,7 @@ impl TucanoApp {
                 if prompt.is_empty() {
                     Err("Parâmetro 'prompt' não pode estar vazio.".into())
                 } else {
-                    if let Some(conv_id) = req
+                    let target_cid = if let Some(conv_id) = req
                         .params
                         .get("conversation_id")
                         .and_then(Value::as_u64)
@@ -195,19 +226,37 @@ impl TucanoApp {
                             return Task::none();
                         }
                         if conv_id != self.active_conversation_id {
-                            let _ = self.switch_to_conversation(conv_id, true);
+                            task = self.switch_to_conversation(conv_id, true);
                         }
-                    }
+                        conv_id
+                    } else {
+                        self.active_conversation_id
+                    };
                     self.page = Page::Conversation;
                     self.close_all_overlays();
-                    self.composer_input = prompt.to_string();
-                    task = self.handle_send_prompt();
-                    let cid = self.active_conversation_id;
-                    let running = self.runtimes.get(&cid).is_some_and(|r| r.running);
+                    let queued = if self.runtimes.get(&target_cid).is_some_and(|r| r.running) {
+                        self.runtimes
+                            .entry(target_cid)
+                            .or_default()
+                            .queued_prompts
+                            .push_back(prompt.to_string());
+                        true
+                    } else {
+                        let dispatch_task = self.dispatch_prompt_for_conv(
+                            target_cid,
+                            prompt.to_string(),
+                            Vec::new(),
+                            Vec::new(),
+                        );
+                        task = Task::batch([task, dispatch_task]);
+                        false
+                    };
+                    let running = self.runtimes.get(&target_cid).is_some_and(|r| r.running);
                     Ok(json!({
-                        "conversation_id": cid,
+                        "conversation_id": target_cid,
                         "running": running,
                         "sent": true,
+                        "queued": queued,
                     }))
                 }
             }
@@ -284,12 +333,29 @@ impl TucanoApp {
                     if !resolved.is_file() {
                         Err(format!("Arquivo não encontrado: '{}'", resolved.display()))
                     } else {
-                        self.open_file_in_editor(resolved.clone(), line);
-                        Ok(json!({
-                            "opened": resolved.to_string_lossy(),
-                            "line": line,
-                            "active_editor_tab": self.active_editor_tab,
-                        }))
+                        match std::fs::canonicalize(&resolved) {
+                            Err(e) => Err(format!(
+                                "Falha ao resolver caminho '{}': {}",
+                                resolved.display(),
+                                e
+                            )),
+                            Ok(canon_file) => {
+                                if !self.is_path_inside_workspaces(&canon_file) {
+                                    Err(format!(
+                                        "Acesso negado: '{}' está fora dos workspaces registrados.",
+                                        resolved.display()
+                                    ))
+                                } else {
+                                    let opened_path = normalize_display_path(canon_file);
+                                    self.open_file_in_editor(opened_path.clone(), line);
+                                    Ok(json!({
+                                        "opened": opened_path.to_string_lossy(),
+                                        "line": line,
+                                        "active_editor_tab": self.active_editor_tab,
+                                    }))
+                                }
+                            }
+                        }
                     }
                 }
             }

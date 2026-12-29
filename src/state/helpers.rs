@@ -228,13 +228,23 @@ pub(super) fn load_or_backup_state(state_path: &Path) -> Option<PersistedState> 
     match load_state_from(state_path) {
         Ok(saved) => Some(saved),
         Err(_) => {
+            let mut bak_os = state_path.as_os_str().to_os_string();
+            bak_os.push(".bak");
+            let bak_path = PathBuf::from(bak_os);
+
+            let mut corrupt_os = state_path.as_os_str().to_os_string();
+            corrupt_os.push(".corrupt");
+            let corrupt_path = PathBuf::from(corrupt_os);
+
             if state_path.exists() {
-                let mut bak_os = state_path.as_os_str().to_os_string();
-                bak_os.push(".bak");
-                let bak_path = PathBuf::from(bak_os);
-                let _ = std::fs::copy(state_path, &bak_path);
+                let _ = std::fs::copy(state_path, &corrupt_path);
             }
-            None
+
+            if bak_path.exists() {
+                load_state_from(&bak_path).ok()
+            } else {
+                None
+            }
         }
     }
 }

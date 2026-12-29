@@ -2188,3 +2188,245 @@ Qual nível de funcionalidades?\n\
     let _ = app.update(Message::SelectConversation(new_cid));
     assert!(app.runtimes[&new_cid].pending_questions.is_none());
 }
+
+fn dummy_attached_image(id: usize, name: &str) -> AttachedImage {
+    AttachedImage {
+        id,
+        name: name.into(),
+        mime_type: "image/png".into(),
+        bytes: vec![0x89, 0x50, 0x4e, 0x47],
+        handle: Handle::from_rgba(1, 1, vec![255, 0, 0, 255]),
+    }
+}
+
+fn send_control_rpc(
+    app: &mut TucanoApp,
+    method: &str,
+    params: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    let req = crate::control::ControlRequest {
+        method: method.into(),
+        params,
+        reply_tx: tx,
+    };
+    let _ = app.update(Message::Control(crate::control::ControlEvent::Request(
+        std::sync::Arc::new(std::sync::Mutex::new(Some(req))),
+    )));
+    rx.try_recv().expect("control reply")
+}
+
+#[test]
+fn dispatch_prompt_multibyte_utf8_and_emoji_do_not_panic() {
+    let td = TestDir::new("utf8_prompts");
+    let mut app = test_app(&td.path);
+    app.agy_available = false;
+
+    let cid = app.active_conversation_id;
+    for prompt in ["çãé", "ééé", "🚀abc", "/plán", "/plan revisar çãé 🚀"] {
+        let _ = app.dispatch_prompt_for_conv(cid, prompt.into(), Vec::new(), Vec::new());
+    }
+
+    let conv = app.active_conversation().expect("active conv");
+    assert!(conv.messages.iter().any(|m| m.text == "çãé"));
+    assert!(conv.messages.iter().any(|m| m.text == "ééé"));
+    assert!(conv.messages.iter().any(|m| m.text == "🚀abc"));
+    assert!(conv.messages.iter().any(|m| m.text == "/plan revisar çãé 🚀"));
+    assert_eq!(app.mode, Mode::Plan);
+}
+
+#[test]
+fn trigger_scheduled_task_preserves_composer_and_applies_task_mode() {
+    let td = TestDir::new("cron_preserves_composer");
+    let mut app = test_app(&td.path);
+    let (acp_tx, mut acp_rx) = mpsc::unbounded_channel();
+    app.acp_tx = Some(acp_tx);
+    app.acp_connected = true;
+    app.mode = Mode::Auto;
+
+    app.composer_input = "rascunho importante".into();
+    app.composer_images = vec![dummy_attached_image(42, "print.png")];
+    app.composer_mentions = vec![MentionTarget::GitDiff];
+
+    app.scheduled_tasks.push(ScheduledTask {
+        id: 77,
+        name: "Revisão diária".into(),
+        project_id: 1,
+        prompt: "Revise os commits".into(),
+        cron_expr: "0 9 * * *".into(),
+        mode: "plan".into(),
+        enabled: true,
+        last_run: None,
+        last_status: None,
+        last_conversation_id: None,
+        last_triggered_minute: None,
+    });
+
+    // When agy is unavailable, status must NOT be "Disparado" and composer stays intact
+    app.agy_available = false;
+    let _ = app.trigger_scheduled_task(77, Local::now());
+    assert_ne!(
+        app.scheduled_tasks[0].last_status.as_deref(),
+        Some("Disparado")
+    );
+    assert_eq!(app.composer_input, "rascunho importante");
+    assert_eq!(app.composer_images.len(), 1);
+    assert_eq!(app.composer_mentions.len(), 1);
+    assert_eq!(app.mode, Mode::Auto);
+
+    // When agy is available, dispatch starts with task.mode while preserving global state
+    app.agy_available = true;
+    let _ = app.trigger_scheduled_task(77, Local::now());
+    assert_eq!(
+        app.scheduled_tasks[0].last_status.as_deref(),
+        Some("Disparado")
+    );
+    assert_eq!(app.composer_input, "rascunho importante");
+    assert_eq!(app.composer_images.len(), 1);
+    assert_eq!(app.composer_images[0].name, "print.png");
+    assert_eq!(app.composer_mentions.len(), 1);
+    assert_eq!(app.mode, Mode::Auto);
+
+    let conv = app.active_conversation().expect("cron conv");
+    assert_eq!(conv.messages[0].mode, Mode::Plan);
+    assert_eq!(conv.messages[0].text, "Revise os commits");
+
+    let mut saw_plan_session = false;
+    while let Ok(cmd) = acp_rx.try_recv() {
+        if let AcpCommand::EnsureSession { mode, .. } = cmd {
+            assert_eq!(mode, Mode::Plan);
+            saw_plan_session = true;
+        }
+    }
+    assert!(saw_plan_session, "EnsureSession should receive task mode");
+
+    let reloaded = load_state_from(&app.state_path).expect("state persisted once");
+    assert_eq!(reloaded.mode, "auto");
+    assert_eq!(
+        reloaded.scheduled_tasks[0].last_status.as_deref(),
+        Some("Disparado")
+    );
+}
+
+#[test]
+fn control_send_prompt_preserves_composer_draft_and_attachments() {
+    let td = TestDir::new("control_send_preserves");
+    let mut app = test_app(&td.path);
+    let (acp_tx, _acp_rx) = mpsc::unbounded_channel();
+    app.acp_tx = Some(acp_tx);
+    app.acp_connected = true;
+    app.agy_available = true;
+
+    app.composer_input = "meu rascunho local".into();
+    app.composer_images = vec![dummy_attached_image(99, "anexo.png")];
+    app.composer_mentions = vec![MentionTarget::LspErrors];
+
+    let resp = send_control_rpc(
+        &mut app,
+        "send_prompt",
+        serde_json::json!({ "prompt": "prompt remoto" }),
+    )
+    .expect("send_prompt ok");
+    assert_eq!(resp["sent"], serde_json::Value::Bool(true));
+
+    assert_eq!(app.composer_input, "meu rascunho local");
+    assert_eq!(app.composer_images.len(), 1);
+    assert_eq!(app.composer_images[0].name, "anexo.png");
+    assert_eq!(app.composer_mentions.len(), 1);
+
+    let conv = app.active_conversation().expect("active conv");
+    assert!(conv.messages.iter().any(|m| m.text == "prompt remoto"));
+    assert!(conv.messages[0].attachments.is_empty());
+}
+
+#[test]
+fn control_open_file_rejects_outside_workspace_and_allows_inside() {
+    let td = TestDir::new("control_open_file_bounds");
+    let mut app = test_app(&td.path);
+    let proj_dir = app.projects[0].path.clone();
+
+    let inside = proj_dir.join("inside.rs");
+    std::fs::write(&inside, "fn main() {}\n").expect("write inside");
+    let outside = td.path.join("outside.txt");
+    std::fs::write(&outside, "secret").expect("write outside");
+
+    let err = send_control_rpc(
+        &mut app,
+        "open_file",
+        serde_json::json!({ "path": outside.to_string_lossy() }),
+    )
+    .expect_err("outside absolute path must be rejected");
+    assert!(
+        err.to_lowercase().contains("fora dos workspaces"),
+        "unexpected error: {err}"
+    );
+    assert!(app.editor_tabs.is_empty());
+
+    let traversal_err = send_control_rpc(
+        &mut app,
+        "open_file",
+        serde_json::json!({ "path": "../outside.txt" }),
+    )
+    .expect_err("relative traversal must be rejected");
+    assert!(
+        traversal_err.to_lowercase().contains("fora dos workspaces"),
+        "unexpected error: {traversal_err}"
+    );
+    assert!(app.editor_tabs.is_empty());
+
+    let ok = send_control_rpc(
+        &mut app,
+        "open_file",
+        serde_json::json!({ "path": inside.to_string_lossy() }),
+    )
+    .expect("inside path must succeed");
+    assert!(ok["active_editor_tab"].is_u64());
+    assert_eq!(app.editor_tabs.len(), 1);
+}
+
+#[test]
+fn load_or_backup_state_recovers_from_bak_without_overwriting_it() {
+    let td = TestDir::new("state_bak_recovery");
+    let state_path = td.path.join("state.json");
+    let bak_path = td.path.join("state.json.bak");
+    let corrupt_path = td.path.join("state.json.corrupt");
+
+    let mut app = test_app(&td.path);
+    app.persist_state();
+    let valid_json = std::fs::read_to_string(&state_path).expect("read valid json");
+    std::fs::write(&bak_path, &valid_json).expect("write bak");
+    std::fs::write(&state_path, "{corrupt json").expect("write corrupt");
+
+    let recovered = load_or_backup_state(&state_path).expect("must recover from .bak");
+    assert_eq!(recovered.projects.len(), 1);
+    assert_eq!(
+        std::fs::read_to_string(&bak_path).expect("read bak"),
+        valid_json
+    );
+    assert_eq!(
+        std::fs::read_to_string(&corrupt_path).expect("read corrupt"),
+        "{corrupt json"
+    );
+}
+
+#[test]
+fn control_open_project_persists_new_project() {
+    let td = TestDir::new("control_open_project_persist");
+    let mut app = test_app(&td.path);
+    let second_proj = td.path.join("proj2");
+    std::fs::create_dir_all(&second_proj).expect("create proj2");
+
+    let resp = send_control_rpc(
+        &mut app,
+        "open_project",
+        serde_json::json!({ "path": second_proj.to_string_lossy() }),
+    )
+    .expect("open_project ok");
+    assert_eq!(resp["created"], serde_json::Value::Bool(true));
+
+    let reloaded = load_state_from(&app.state_path).expect("reloaded state");
+    assert!(reloaded
+        .projects
+        .iter()
+        .any(|p| p.path == second_proj));
+}
