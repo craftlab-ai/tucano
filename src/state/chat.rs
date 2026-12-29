@@ -279,6 +279,8 @@ impl TucanoApp {
                     rt.queued_prompt = None;
                     rt.queued_prompts.clear();
                     rt.pending_permission = None;
+                    rt.pending_questions = None;
+                    rt.dismissed_question_msg_id = None;
                 }
                 self.persist_state();
                 self.ensure_session_for_conv(conv_id);
@@ -501,6 +503,11 @@ impl TucanoApp {
         rt.turn_started = Some(Instant::now());
         rt.active_agent_msg_id = Some(agent_msg_id);
         rt.pending_permission = None;
+        if let Some(pq) = rt.pending_questions.take() {
+            if pq.source_msg_id.is_some() {
+                rt.dismissed_question_msg_id = pq.source_msg_id;
+            }
+        }
         self.persist_state();
 
         if let Some(sid) = existing_sid {

@@ -116,6 +116,7 @@ impl TucanoApp {
                 rt.running = false;
                 rt.cancel_requested = false;
                 rt.pending_permission = None;
+                rt.pending_questions = None;
                 rt.queued_prompt = None;
             }
             if let Some(conv) = self.conversations.iter_mut().find(|c| c.id == cid) {
@@ -372,6 +373,31 @@ impl TucanoApp {
                     rt.pending_permission = Some(request);
                 }
             }
+            AcpEvent::AskQuestions {
+                session_id,
+                tool_call_id,
+                questions,
+            } => {
+                let cid = self
+                    .conversations
+                    .iter()
+                    .find(|c| c.agy_conversation_id.as_deref() == Some(&session_id))
+                    .map(|c| c.id)
+                    .unwrap_or(self.active_conversation_id);
+                let rt = self.runtimes.entry(cid).or_default();
+                let already_same = rt
+                    .pending_questions
+                    .as_ref()
+                    .is_some_and(|pq| pq.tool_call_id == tool_call_id);
+                if !already_same {
+                    rt.pending_questions = Some(PendingQuestions::new(
+                        tool_call_id,
+                        session_id,
+                        rt.active_agent_msg_id,
+                        questions,
+                    ));
+                }
+            }
             AcpEvent::TurnFinished {
                 session_id,
                 stop_reason,
@@ -393,6 +419,7 @@ impl TucanoApp {
                     .map(|r| std::mem::take(&mut r.cancel_requested))
                     .unwrap_or(false);
                 let succeeded = error.is_none() && stop_reason != "cancelled" && !was_cancelled;
+                let mut finished_msg: Option<(usize, String)> = None;
                 if let Some((_, msg)) = self.find_streaming_agent_msg_mut(&session_id) {
                     msg.streaming = false;
                     if let Some(w) = msg.work.as_mut() {
@@ -411,6 +438,7 @@ impl TucanoApp {
                     } else if msg.text.trim().is_empty() {
                         msg.text = "Concluído sem texto adicional.".into();
                     }
+                    finished_msg = Some((msg.id, msg.text.clone()));
                 }
                 let next_queued = if let Some(cid) = cid_opt {
                     let next = {
@@ -418,7 +446,25 @@ impl TucanoApp {
                         rt.running = false;
                         rt.active_agent_msg_id = None;
                         rt.pending_permission = None;
-                        if succeeded {
+                        if !succeeded {
+                            rt.pending_questions = None;
+                        } else if let Some(pq) = rt.pending_questions.as_mut() {
+                            if pq.source_msg_id.is_none() {
+                                pq.source_msg_id = finished_msg.as_ref().map(|(id, _)| *id);
+                            }
+                        } else if let Some((mid, ref txt)) = finished_msg {
+                            if rt.dismissed_question_msg_id != Some(mid) {
+                                if let Some(questions) = parse_fallback_questions_from_text(txt) {
+                                    rt.pending_questions = Some(PendingQuestions::new(
+                                        format!("fallback_{}", mid),
+                                        session_id.clone(),
+                                        Some(mid),
+                                        questions,
+                                    ));
+                                }
+                            }
+                        }
+                        if succeeded && rt.pending_questions.is_none() {
                             rt.queued_prompts.pop_front().map(|p| (cid, p))
                         } else {
                             None
@@ -465,6 +511,57 @@ impl TucanoApp {
             }
         }
         Task::none()
+    }
+
+    pub(super) fn dismiss_active_questions(&mut self) {
+        let cid = self.active_conversation_id;
+        let last_agent_msg_id = self
+            .conversations
+            .iter()
+            .find(|c| c.id == cid)
+            .and_then(|c| c.messages.iter().rev().find(|m| m.role == Role::Agent))
+            .map(|m| m.id);
+        if let Some(rt) = self.runtimes.get_mut(&cid) {
+            if let Some(pq) = rt.pending_questions.take() {
+                rt.dismissed_question_msg_id = pq.source_msg_id.or(last_agent_msg_id);
+            }
+        }
+    }
+
+    pub(super) fn restore_fallback_questions_for_conv(&mut self, conv_id: usize) {
+        let Some(conv) = self.conversations.iter().find(|c| c.id == conv_id) else {
+            return;
+        };
+        let Some(last) = conv.messages.last() else {
+            return;
+        };
+        if last.role != Role::Agent || last.streaming {
+            return;
+        }
+        let msg_id = last.id;
+        let text = last.text.clone();
+        let sid = conv.agy_conversation_id.clone().unwrap_or_default();
+
+        let should_try = self
+            .runtimes
+            .get(&conv_id)
+            .is_none_or(|rt| {
+                !rt.running
+                    && rt.pending_questions.is_none()
+                    && rt.dismissed_question_msg_id != Some(msg_id)
+            });
+        if !should_try {
+            return;
+        }
+        if let Some(questions) = parse_fallback_questions_from_text(&text) {
+            let rt = self.runtimes.entry(conv_id).or_default();
+            rt.pending_questions = Some(PendingQuestions::new(
+                format!("fallback_{}", msg_id),
+                sid,
+                Some(msg_id),
+                questions,
+            ));
+        }
     }
 
     pub(super) fn find_streaming_agent_msg_mut(

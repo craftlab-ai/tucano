@@ -60,6 +60,11 @@ pub enum Icon {
     AtSign,
     ActionSquare,
     Shield,
+    Circle,
+    CircleDot,
+    Square,
+    ChevronLeft,
+    HelpCircle,
 }
 
 impl Icon {
@@ -110,6 +115,11 @@ impl Icon {
             Self::AtSign => cached(&AT_SIGN, SVG_AT_SIGN),
             Self::ActionSquare => cached(&ACTION_SQUARE, SVG_ACTION_SQUARE),
             Self::Shield => cached(&SHIELD, SVG_SHIELD),
+            Self::Circle => cached(&CIRCLE, SVG_CIRCLE),
+            Self::CircleDot => cached(&CIRCLE_DOT, SVG_CIRCLE_DOT),
+            Self::Square => cached(&SQUARE, SVG_SQUARE),
+            Self::ChevronLeft => cached(&CHEVRON_LEFT, SVG_CHEVRON_LEFT),
+            Self::HelpCircle => cached(&HELP_CIRCLE, SVG_HELP_CIRCLE),
         }
     }
 }
@@ -163,6 +173,11 @@ static PAPERCLIP: OnceLock<Handle> = OnceLock::new();
 static AT_SIGN: OnceLock<Handle> = OnceLock::new();
 static ACTION_SQUARE: OnceLock<Handle> = OnceLock::new();
 static SHIELD: OnceLock<Handle> = OnceLock::new();
+static CIRCLE: OnceLock<Handle> = OnceLock::new();
+static CIRCLE_DOT: OnceLock<Handle> = OnceLock::new();
+static SQUARE: OnceLock<Handle> = OnceLock::new();
+static CHEVRON_LEFT: OnceLock<Handle> = OnceLock::new();
+static HELP_CIRCLE: OnceLock<Handle> = OnceLock::new();
 
 const SVG_PANEL_LEFT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg>"##;
 const SVG_PANEL_RIGHT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/></svg>"##;
@@ -209,3 +224,8 @@ const SVG_PAPERCLIP: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBo
 const SVG_AT_SIGN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/></svg>"##;
 const SVG_ACTION_SQUARE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/></svg>"##;
 const SVG_SHIELD: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></svg>"##;
+const SVG_CIRCLE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/></svg>"##;
+const SVG_CIRCLE_DOT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5" fill="#ffffff"/></svg>"##;
+const SVG_SQUARE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="3"/></svg>"##;
+const SVG_CHEVRON_LEFT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>"##;
+const SVG_HELP_CIRCLE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg>"##;

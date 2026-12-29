@@ -317,6 +317,43 @@ pub fn primary_btn(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Sty
     }
 }
 
+/// Interactive option row inside the ask_question bar.
+pub fn question_option_btn(
+    p: Palette,
+    selected: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, s| {
+        let (bg, line) = if selected {
+            (p.plan_bg, p.accent)
+        } else if hovered(s) {
+            (p.hover, p.muted)
+        } else {
+            (p.surface, p.border)
+        };
+        btn(Some(bg), p.text, line, 8.0)
+    }
+}
+
+/// Compact step pill button inside the ask_question bar header.
+pub fn question_step_btn(
+    p: Palette,
+    active: bool,
+    answered: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, s| {
+        let (bg, fg, line) = if active {
+            (p.accent, p.on_accent, Color::TRANSPARENT)
+        } else if answered {
+            (p.ok_bg, p.ok, p.ok_border)
+        } else if hovered(s) {
+            (p.hover, p.text, p.border)
+        } else {
+            (p.pill, p.muted, Color::TRANSPARENT)
+        };
+        btn(Some(bg), fg, line, 6.0)
+    }
+}
+
 // ---------- inputs ----------
 
 /// Borderless input living inside the composer / terminal card.

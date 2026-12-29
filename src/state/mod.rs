@@ -31,8 +31,8 @@ use iced::{Subscription, Task};
 use tokio::sync::mpsc;
 
 use crate::acp::{
-    pick_auto_allow_option, worktree_worker_key, AcpCommand, AcpEvent, PromptImage, PromptPayload,
-    PromptResource, MAIN_WORKER,
+    parse_fallback_questions_from_text, pick_auto_allow_option, worktree_worker_key, AcpCommand,
+    AcpEvent, PendingQuestions, PromptImage, PromptPayload, PromptResource, MAIN_WORKER,
 };
 use crate::agy::{
     effort_label_pt, fetch_models, fetch_usage, find_agy_binary, launch_login, launch_logout,
@@ -295,6 +295,15 @@ pub enum Message {
     // Official Antigravity CLI / ACP integration
     Acp(AcpEvent),
     RespondPermission(u64, Option<String>),
+    // Interactive Question Bar (ask_question)
+    QuestionSelectOption(usize, usize),
+    QuestionToggleOther(usize),
+    QuestionOtherChanged(usize, String),
+    QuestionNavigate(usize),
+    QuestionPrev,
+    QuestionNext,
+    SubmitQuestions,
+    DismissQuestions,
     ModelsLoaded(Result<Vec<AgyModelFamily>, String>),
     UsageLoaded(Result<Vec<AgyQuota>, String>),
     RefreshAgy,
@@ -855,7 +864,7 @@ impl TucanoApp {
         let (cached_workflow_files, cached_customization_docs, cached_lsp_detected) =
             scan_page_assets_with_home(&active_cwd, None);
 
-        let app = Self {
+        let mut app = Self {
             theme_mode,
             logo_handle: Handle::from_bytes(LOGO_BYTES),
             sidebar_open: true,
@@ -1012,6 +1021,8 @@ impl TucanoApp {
             state_path,
             next_id,
         };
+
+        app.restore_fallback_questions_for_conv(active_conversation_id);
 
         let task = Task::batch([
             load_git_review_task(active_conversation_id, active_cwd),
@@ -1568,6 +1579,7 @@ impl TucanoApp {
         if self.panel_tab == PanelTab::Terminal {
             self.ensure_pty_for_active();
         }
+        self.restore_fallback_questions_for_conv(conv_id);
         self.ensure_session_for_active();
         self.persist_state();
         Task::batch([
@@ -2367,6 +2379,8 @@ impl TucanoApp {
                     self.model_picker_open = false;
                 } else if self.overview_open {
                     self.overview_open = false;
+                } else {
+                    self.dismiss_active_questions();
                 }
             }
             Message::ToggleMode => {
@@ -2502,6 +2516,103 @@ impl TucanoApp {
                     rpc_id,
                     option_id,
                 });
+            }
+            Message::QuestionSelectOption(q_idx, opt_idx) => {
+                let cid = self.active_conversation_id;
+                if let Some(pq) = self
+                    .runtimes
+                    .get_mut(&cid)
+                    .and_then(|rt| rt.pending_questions.as_mut())
+                {
+                    let should_auto_advance = pq
+                        .questions
+                        .get(q_idx)
+                        .is_some_and(|q| !q.is_multi_select)
+                        && pq.questions.len() > 1;
+                    pq.toggle_option(q_idx, opt_idx);
+                    if should_auto_advance {
+                        if let Some(next) = pq.next_unanswered_after(q_idx) {
+                            pq.active_index = next;
+                        }
+                    }
+                }
+            }
+            Message::QuestionToggleOther(q_idx) => {
+                let cid = self.active_conversation_id;
+                if let Some(pq) = self
+                    .runtimes
+                    .get_mut(&cid)
+                    .and_then(|rt| rt.pending_questions.as_mut())
+                {
+                    pq.toggle_other(q_idx);
+                }
+            }
+            Message::QuestionOtherChanged(q_idx, value) => {
+                let cid = self.active_conversation_id;
+                if let Some(pq) = self
+                    .runtimes
+                    .get_mut(&cid)
+                    .and_then(|rt| rt.pending_questions.as_mut())
+                {
+                    pq.set_other_text(q_idx, value);
+                }
+            }
+            Message::QuestionNavigate(idx) => {
+                let cid = self.active_conversation_id;
+                if let Some(pq) = self
+                    .runtimes
+                    .get_mut(&cid)
+                    .and_then(|rt| rt.pending_questions.as_mut())
+                {
+                    if !pq.questions.is_empty() {
+                        pq.active_index = idx.min(pq.questions.len() - 1);
+                    }
+                }
+            }
+            Message::QuestionPrev => {
+                let cid = self.active_conversation_id;
+                if let Some(pq) = self
+                    .runtimes
+                    .get_mut(&cid)
+                    .and_then(|rt| rt.pending_questions.as_mut())
+                {
+                    pq.active_index = pq.active_index.saturating_sub(1);
+                }
+            }
+            Message::QuestionNext => {
+                let cid = self.active_conversation_id;
+                if let Some(pq) = self
+                    .runtimes
+                    .get_mut(&cid)
+                    .and_then(|rt| rt.pending_questions.as_mut())
+                {
+                    if pq.active_index + 1 < pq.questions.len() {
+                        pq.active_index += 1;
+                    }
+                }
+            }
+            Message::SubmitQuestions => {
+                let cid = self.active_conversation_id;
+                let submitted = self.runtimes.get_mut(&cid).and_then(|rt| {
+                    let can = rt
+                        .pending_questions
+                        .as_ref()
+                        .is_some_and(PendingQuestions::can_submit);
+                    if !can {
+                        return None;
+                    }
+                    let pq = rt.pending_questions.take()?;
+                    if pq.source_msg_id.is_some() {
+                        rt.dismissed_question_msg_id = pq.source_msg_id;
+                    }
+                    Some(pq.format_answers_prompt())
+                });
+                if let Some(prompt) = submitted {
+                    return self.dispatch_prompt_for_conv(cid, prompt, Vec::new(), Vec::new());
+                }
+            }
+            Message::DismissQuestions => {
+                self.dismiss_active_questions();
             }
             Message::Acp(ev) => {
                 return self.handle_acp_event(ev);

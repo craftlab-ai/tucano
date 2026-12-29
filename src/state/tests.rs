@@ -1977,3 +1977,214 @@ fn official_antigravity_slash_commands_filter_and_dispatch() {
         .iter()
         .any(|m| m.role == Role::User && m.text == "/compact"));
 }
+
+#[test]
+fn ask_question_bar_survives_turn_finished_and_submits_answers() {
+    let td = TestDir::new("ask_q_submit");
+    let mut app = test_app(&td.path);
+    let (acp_tx, mut acp_rx) = mpsc::unbounded_channel();
+    app.acp_tx = Some(acp_tx);
+
+    let cid = app.active_conversation_id;
+    let sid = "sid-ask-q".to_string();
+    if let Some(conv) = app.conversations.iter_mut().find(|c| c.id == cid) {
+        conv.agy_conversation_id = Some(sid.clone());
+    }
+
+    // Start a turn
+    app.composer_input = "faça uma calculadora".into();
+    let _ = app.update(Message::SendPrompt);
+    while acp_rx.try_recv().is_ok() {}
+
+    let questions = vec![
+        crate::acp::AgentQuestion {
+            question: "Qual formato?".into(),
+            options: vec!["(Recommended) Web".into(), "Python".into()],
+            is_multi_select: false,
+        },
+        crate::acp::AgentQuestion {
+            question: "Qual nível?".into(),
+            options: vec!["Científica".into(), "Básica".into()],
+            is_multi_select: false,
+        },
+    ];
+
+    // Structured ask_question event arrives
+    let _ = app.update(Message::Acp(AcpEvent::AskQuestions {
+        session_id: sid.clone(),
+        tool_call_id: "call_1".into(),
+        questions: questions.clone(),
+    }));
+    // Select option 0 on Q1 -> auto-advances to Q2
+    let _ = app.update(Message::QuestionSelectOption(0, 0));
+    {
+        let pq = app.runtimes[&cid].pending_questions.as_ref().unwrap();
+        assert_eq!(pq.selected[0], vec![0]);
+        assert_eq!(pq.active_index, 1);
+    }
+
+    // Duplicate tool_call_update with same tool_call_id preserves selection
+    let _ = app.update(Message::Acp(AcpEvent::AskQuestions {
+        session_id: sid.clone(),
+        tool_call_id: "call_1".into(),
+        questions,
+    }));
+    assert_eq!(
+        app.runtimes[&cid]
+            .pending_questions
+            .as_ref()
+            .unwrap()
+            .selected[0],
+        vec![0]
+    );
+
+    // Fallback text delta + TurnFinished ("end_turn") must preserve pending_questions
+    let _ = app.update(Message::Acp(AcpEvent::TextDelta {
+        session_id: sid.clone(),
+        text: "Qual formato?\n- [1] (Recommended) Web\n- [2] Python\n".into(),
+    }));
+    let _ = app.update(Message::Acp(AcpEvent::TurnFinished {
+        session_id: sid.clone(),
+        stop_reason: "end_turn".into(),
+        total_tokens: Some(123),
+        error: None,
+    }));
+    assert!(!app.runtimes[&cid].running);
+    assert!(app.runtimes[&cid].pending_questions.is_some());
+
+    // Type custom "Outro..." on Q2 and submit
+    let _ = app.update(Message::QuestionOtherChanged(1, "Modo programador".into()));
+    let _ = app.update(Message::SubmitQuestions);
+    assert!(app.runtimes[&cid].pending_questions.is_none());
+
+    let mut sent_prompt = None;
+    while let Ok(cmd) = acp_rx.try_recv() {
+        if let AcpCommand::SendPrompt { payload, .. } = cmd {
+            sent_prompt = Some(payload.text);
+        }
+    }
+    assert_eq!(
+        sent_prompt.as_deref(),
+        Some("1. Qual formato?\nResposta: Web\n\n2. Qual nível?\nResposta: Modo programador")
+    );
+}
+
+#[test]
+fn ask_question_bar_pauses_queue_and_clears_on_manual_prompt_or_escape() {
+    let td = TestDir::new("ask_q_queue_esc");
+    let mut app = test_app(&td.path);
+    let (acp_tx, mut acp_rx) = mpsc::unbounded_channel();
+    app.acp_tx = Some(acp_tx);
+
+    let cid = app.active_conversation_id;
+    let sid = "sid-ask-queue".to_string();
+    if let Some(conv) = app.conversations.iter_mut().find(|c| c.id == cid) {
+        conv.agy_conversation_id = Some(sid.clone());
+    }
+
+    app.composer_input = "iniciar".into();
+    let _ = app.update(Message::SendPrompt);
+    // Queue a follow-up prompt while running
+    app.runtimes
+        .entry(cid)
+        .or_default()
+        .queued_prompts
+        .push_back("próximo passo".into());
+    while acp_rx.try_recv().is_ok() {}
+
+    // Ask question arrives and turn finishes
+    let _ = app.update(Message::Acp(AcpEvent::AskQuestions {
+        session_id: sid.clone(),
+        tool_call_id: "call_q".into(),
+        questions: vec![crate::acp::AgentQuestion {
+            question: "Confirmar?".into(),
+            options: vec!["Sim".into(), "Não".into()],
+            is_multi_select: false,
+        }],
+    }));
+    let _ = app.update(Message::Acp(AcpEvent::TurnFinished {
+        session_id: sid,
+        stop_reason: "end_turn".into(),
+        total_tokens: None,
+        error: None,
+    }));
+
+    // Queue MUST stay paused while pending_questions is active
+    assert_eq!(app.runtimes[&cid].queued_prompts.len(), 1);
+    assert!(app.runtimes[&cid].pending_questions.is_some());
+
+    // Escape dismisses the bar
+    let _ = app.update(Message::PopupEscape);
+    assert!(app.runtimes[&cid].pending_questions.is_none());
+
+    // Manual prompt also clears an open question bar
+    app.runtimes.entry(cid).or_default().pending_questions =
+        Some(crate::acp::PendingQuestions::new(
+            "call_q2".into(),
+            "sid-ask-queue".into(),
+            None,
+            vec![crate::acp::AgentQuestion {
+                question: "Outra?".into(),
+                options: vec!["A".into(), "B".into()],
+                is_multi_select: false,
+            }],
+        ));
+    app.composer_input = "quero digitar direto".into();
+    let _ = app.update(Message::SendPrompt);
+    assert!(app.runtimes[&cid].pending_questions.is_none());
+}
+
+#[test]
+fn ask_question_bar_restores_from_saved_fallback_message() {
+    let td = TestDir::new("ask_q_restore");
+    let mut app = test_app(&td.path);
+
+    let new_cid = 999;
+    let now = Local::now();
+    app.conversations.push(Conversation {
+        id: new_cid,
+        project_id: app.active_project_id,
+        agy_conversation_id: Some("sid-saved".into()),
+        worktree_path: None,
+        worktree_branch: None,
+        title: "Calculadora".into(),
+        created: now,
+        updated_at: Some(now.timestamp()),
+        pinned: false,
+        messages: vec![ChatMessage {
+            id: 500,
+            role: Role::Agent,
+            mode: Mode::Auto,
+            text: "\nQual formato/tecnologia você prefere?\n\
+- [1] (Recommended) App Web standalone\n\
+- [2] CLI em Python\n\n\
+Qual nível de funcionalidades?\n\
+- [1] (Recommended) Científica\n\
+- [2] Básica\n"
+                .into(),
+            attachments: Vec::new(),
+            work: None,
+            artifact_id: None,
+            created: now,
+            streaming: false,
+        }],
+        artifacts: Vec::new(),
+        active_artifact: None,
+    });
+
+    let _ = app.update(Message::SelectConversation(new_cid));
+    let pq = app.runtimes[&new_cid]
+        .pending_questions
+        .as_ref()
+        .expect("should restore fallback questions");
+    assert_eq!(pq.questions.len(), 2);
+    assert_eq!(pq.source_msg_id, Some(500));
+
+    // Dismissing records dismissed_question_msg_id so switching away and back won't reopen
+    let _ = app.update(Message::DismissQuestions);
+    assert!(app.runtimes[&new_cid].pending_questions.is_none());
+    let first_cid = app.conversations[0].id;
+    let _ = app.update(Message::SelectConversation(first_cid));
+    let _ = app.update(Message::SelectConversation(new_cid));
+    assert!(app.runtimes[&new_cid].pending_questions.is_none());
+}

@@ -44,6 +44,170 @@ pub struct PendingPermission {
     pub options: Vec<PermissionOption>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentQuestion {
+    pub question: String,
+    pub options: Vec<String>,
+    pub is_multi_select: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingQuestions {
+    pub tool_call_id: String,
+    pub session_id: String,
+    pub source_msg_id: Option<usize>,
+    pub questions: Vec<AgentQuestion>,
+    pub active_index: usize,
+    pub selected: Vec<Vec<usize>>,
+    pub other_selected: Vec<bool>,
+    pub other_texts: Vec<String>,
+}
+
+pub fn split_recommended_prefix(opt: &str) -> (&str, bool) {
+    let trimmed = opt.trim();
+    for prefix in ["(recommended)", "(recomendado)"] {
+        if trimmed.len() >= prefix.len()
+            && trimmed
+                .get(..prefix.len())
+                .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
+        {
+            return (trimmed[prefix.len()..].trim_start(), true);
+        }
+    }
+    (trimmed, false)
+}
+
+impl PendingQuestions {
+    pub fn new(
+        tool_call_id: String,
+        session_id: String,
+        source_msg_id: Option<usize>,
+        questions: Vec<AgentQuestion>,
+    ) -> Self {
+        let len = questions.len();
+        Self {
+            tool_call_id,
+            session_id,
+            source_msg_id,
+            questions,
+            active_index: 0,
+            selected: vec![Vec::new(); len],
+            other_selected: vec![false; len],
+            other_texts: vec![String::new(); len],
+        }
+    }
+
+    pub fn toggle_option(&mut self, q_idx: usize, opt_idx: usize) {
+        let Some(q) = self.questions.get(q_idx) else {
+            return;
+        };
+        if opt_idx >= q.options.len() {
+            return;
+        }
+        if !q.is_multi_select {
+            self.selected[q_idx] = vec![opt_idx];
+            self.other_selected[q_idx] = false;
+        } else if let Some(pos) = self.selected[q_idx].iter().position(|&i| i == opt_idx) {
+            self.selected[q_idx].remove(pos);
+        } else {
+            self.selected[q_idx].push(opt_idx);
+            self.selected[q_idx].sort_unstable();
+        }
+    }
+
+    pub fn toggle_other(&mut self, q_idx: usize) {
+        let Some(q) = self.questions.get(q_idx) else {
+            return;
+        };
+        let next = !self.other_selected[q_idx];
+        self.other_selected[q_idx] = next;
+        if !q.is_multi_select && next {
+            self.selected[q_idx].clear();
+        }
+    }
+
+    pub fn set_other_text(&mut self, q_idx: usize, value: String) {
+        let Some(q) = self.questions.get(q_idx) else {
+            return;
+        };
+        let has_text = !value.trim().is_empty();
+        self.other_texts[q_idx] = value;
+        if has_text {
+            self.other_selected[q_idx] = true;
+            if !q.is_multi_select {
+                self.selected[q_idx].clear();
+            }
+        }
+    }
+
+    pub fn is_question_answered(&self, q_idx: usize) -> bool {
+        let has_preset = self.selected.get(q_idx).is_some_and(|s| !s.is_empty());
+        let has_other = self.other_selected.get(q_idx).copied().unwrap_or(false)
+            && !self
+                .other_texts
+                .get(q_idx)
+                .map(|s| s.trim().is_empty())
+                .unwrap_or(true);
+        has_preset || has_other
+    }
+
+    pub fn answered_count(&self) -> usize {
+        (0..self.questions.len())
+            .filter(|&i| self.is_question_answered(i))
+            .count()
+    }
+
+    pub fn can_submit(&self) -> bool {
+        self.answered_count() > 0
+    }
+
+    pub fn next_unanswered_after(&self, q_idx: usize) -> Option<usize> {
+        let len = self.questions.len();
+        if len == 0 {
+            return None;
+        }
+        ((q_idx + 1)..len)
+            .chain(0..q_idx.min(len))
+            .find(|&i| !self.is_question_answered(i))
+    }
+
+    pub fn format_answers_prompt(&self) -> String {
+        let multi = self.questions.len() > 1;
+        let mut blocks = Vec::new();
+        for (i, q) in self.questions.iter().enumerate() {
+            let mut parts = Vec::new();
+            if let Some(sel) = self.selected.get(i) {
+                for &opt_idx in sel {
+                    if let Some(opt) = q.options.get(opt_idx) {
+                        let (clean, _) = split_recommended_prefix(opt);
+                        if !clean.is_empty() {
+                            parts.push(clean.to_string());
+                        }
+                    }
+                }
+            }
+            if self.other_selected.get(i).copied().unwrap_or(false) {
+                if let Some(txt) = self.other_texts.get(i) {
+                    let trimmed = txt.trim();
+                    if !trimmed.is_empty() {
+                        parts.push(trimmed.to_string());
+                    }
+                }
+            }
+            if parts.is_empty() {
+                continue;
+            }
+            let ans = parts.join(", ");
+            if multi {
+                blocks.push(format!("{}. {}\nResposta: {}", i + 1, q.question, ans));
+            } else {
+                blocks.push(format!("{}\nResposta: {}", q.question, ans));
+            }
+        }
+        blocks.join("\n\n")
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SessionBootstrap {
     pub conv_id: usize,
@@ -268,6 +432,11 @@ pub enum AcpEvent {
     PermissionRequest {
         worker_key: String,
         request: PendingPermission,
+    },
+    AskQuestions {
+        session_id: String,
+        tool_call_id: String,
+        questions: Vec<AgentQuestion>,
     },
     TurnFinished {
         session_id: String,
@@ -584,6 +753,9 @@ async fn run_acp_worker(
                         if method == "session/update" {
                             if let Some(ev) = parse_session_update(&msg) {
                                 let _ = out.send(ev);
+                            }
+                            if let Some(q_ev) = parse_ask_questions_from_update(&msg) {
+                                let _ = out.send(q_ev);
                             }
                         } else if method == "session/request_permission" {
                             if let Some(req) = parse_permission_request(&msg) {
@@ -1612,6 +1784,19 @@ fn normalize_tool_call(
     title: &str,
     raw_input: Option<&Value>,
 ) -> (String, String, String) {
+    let q_arr = raw_input
+        .and_then(|v| v.get("questions"))
+        .and_then(Value::as_array);
+    if title.to_ascii_lowercase().contains("ask_question") || q_arr.is_some() {
+        let count = q_arr.map(Vec::len).unwrap_or(1);
+        let label = if count == 1 {
+            "1 pergunta".into()
+        } else {
+            format!("{} perguntas", count)
+        };
+        return ("Perguntou".into(), "ASK".into(), label);
+    }
+
     let verb = match raw_kind {
         "read" => "Leu",
         "edit" | "write" => "Editou",
@@ -1683,6 +1868,161 @@ fn extract_tool_detail(status: &str, raw_output: Option<&Value>) -> String {
         "failed" => "falhou".into(),
         "cancelled" => "cancelado".into(),
         _ => "em andamento...".into(),
+    }
+}
+
+pub fn parse_ask_questions_from_update(msg: &Value) -> Option<AcpEvent> {
+    let params = msg.get("params")?;
+    let session_id = params.get("sessionId")?.as_str()?.to_string();
+    let update = params.get("update")?;
+    let kind = update.get("sessionUpdate")?.as_str()?;
+    if !matches!(kind, "tool_call" | "tool_call_update") {
+        return None;
+    }
+    let name = update.get("name").and_then(Value::as_str).unwrap_or("");
+    let title = update.get("title").and_then(Value::as_str).unwrap_or("");
+    if name != "ask_question" && !title.to_ascii_lowercase().contains("ask_question") {
+        return None;
+    }
+    let tool_call_id = update
+        .get("toolCallId")
+        .and_then(Value::as_str)
+        .unwrap_or("ask_question")
+        .to_string();
+    let arr = update
+        .get("rawInput")
+        .and_then(|v| v.get("questions"))
+        .or_else(|| update.get("args").and_then(|v| v.get("questions")))
+        .and_then(Value::as_array)?;
+
+    let mut questions = Vec::new();
+    for item in arr {
+        let q_text = item
+            .get("question")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if q_text.is_empty() {
+            continue;
+        }
+        let is_multi_select = item
+            .get("is_multi_select")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let options: Vec<String> = item
+            .get("options")
+            .and_then(Value::as_array)
+            .map(|opts| {
+                opts.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !options.is_empty() {
+            questions.push(AgentQuestion {
+                question: q_text.to_string(),
+                options,
+                is_multi_select,
+            });
+        }
+    }
+
+    if questions.is_empty() {
+        None
+    } else {
+        Some(AcpEvent::AskQuestions {
+            session_id,
+            tool_call_id,
+            questions,
+        })
+    }
+}
+
+fn parse_numbered_option_line(line: &str) -> Option<(usize, String)> {
+    let trimmed = line.trim();
+    let rest = trimmed
+        .strip_prefix("- [")
+        .or_else(|| trimmed.strip_prefix("* ["))?;
+    let bracket_end = rest.find(']')?;
+    let num: usize = rest[..bracket_end].trim().parse().ok()?;
+    let text = rest[bracket_end + 1..].trim();
+    if text.is_empty() {
+        return None;
+    }
+    Some((num, text.to_string()))
+}
+
+pub fn parse_fallback_questions_from_text(text: &str) -> Option<Vec<AgentQuestion>> {
+    let mut questions = Vec::new();
+    let mut in_fence = false;
+    let mut header: Option<String> = None;
+    let mut options: Vec<String> = Vec::new();
+    let mut expected_num = 1usize;
+
+    let flush = |hdr: &mut Option<String>, opts: &mut Vec<String>, out: &mut Vec<AgentQuestion>| {
+        if let Some(q) = hdr.take() {
+            if opts.len() >= 2 {
+                out.push(AgentQuestion {
+                    question: q,
+                    options: std::mem::take(opts),
+                    is_multi_select: false,
+                });
+            } else {
+                opts.clear();
+            }
+        } else {
+            opts.clear();
+        }
+    };
+
+    for raw_line in text.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.starts_with("```") {
+            flush(&mut header, &mut options, &mut questions);
+            expected_num = 1;
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        if trimmed.is_empty() {
+            if !options.is_empty() {
+                flush(&mut header, &mut options, &mut questions);
+                expected_num = 1;
+            }
+            continue;
+        }
+        if let Some((num, opt_text)) = parse_numbered_option_line(trimmed) {
+            if header.is_some() && num == expected_num {
+                options.push(opt_text);
+                expected_num += 1;
+                continue;
+            }
+            flush(&mut header, &mut options, &mut questions);
+            expected_num = 1;
+            continue;
+        }
+        if !options.is_empty() {
+            flush(&mut header, &mut options, &mut questions);
+            expected_num = 1;
+        }
+        if trimmed.starts_with("- ") || trimmed.starts_with("* ") || trimmed.starts_with('#') {
+            header = None;
+            continue;
+        }
+        header = Some(trimmed.to_string());
+        expected_num = 1;
+    }
+    flush(&mut header, &mut options, &mut questions);
+
+    if questions.is_empty() {
+        None
+    } else {
+        Some(questions)
     }
 }
 
@@ -2243,5 +2583,170 @@ mod tests {
             .await
             .unwrap_err();
         assert!(eof_err.contains("EOF"));
+    }
+
+    #[test]
+    fn parses_ask_question_tool_call_from_agy_acp() {
+        let msg = json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "763db451-0180-440e-bf9a-97d318ecd70d",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "call_8566237963570538225",
+                    "name": "ask_question",
+                    "status": "in_progress",
+                    "kind": "other",
+                    "title": "Run ask_question",
+                    "rawInput": {
+                        "questions": [
+                            {
+                                "is_multi_select": false,
+                                "options": ["Red", "Blue"],
+                                "question": "What is your favorite color?"
+                            },
+                            {
+                                "is_multi_select": true,
+                                "options": ["Cheese", "Olives"],
+                                "question": "Which toppings would you like?"
+                            }
+                        ]
+                    }
+                }
+            }
+        });
+
+        let ev = parse_ask_questions_from_update(&msg).expect("should parse ask_question");
+        match ev {
+            AcpEvent::AskQuestions {
+                session_id,
+                tool_call_id,
+                questions,
+            } => {
+                assert_eq!(session_id, "763db451-0180-440e-bf9a-97d318ecd70d");
+                assert_eq!(tool_call_id, "call_8566237963570538225");
+                assert_eq!(questions.len(), 2);
+                assert!(!questions[0].is_multi_select);
+                assert_eq!(questions[0].options, vec!["Red", "Blue"]);
+                assert!(questions[1].is_multi_select);
+                assert_eq!(questions[1].options, vec!["Cheese", "Olives"]);
+            }
+            other => panic!("unexpected event: {:?}", other),
+        }
+
+        // Also check tool_call normalization
+        let step_ev = parse_session_update(&msg).expect("should parse tool_call");
+        match step_ev {
+            AcpEvent::ToolUpdate { step, .. } => {
+                assert_eq!(step.verb, "Perguntou");
+                assert_eq!(step.badge.as_deref(), Some("ASK"));
+                assert_eq!(step.target, "2 perguntas");
+            }
+            other => panic!("unexpected event: {:?}", other),
+        }
+
+        // Non-ask_question tool_call returns None
+        let other_tc = json!({
+            "method": "session/update",
+            "params": {
+                "sessionId": "sid",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "name": "read_file",
+                    "title": "Read file"
+                }
+            }
+        });
+        assert!(parse_ask_questions_from_update(&other_tc).is_none());
+    }
+
+    #[test]
+    fn parses_fallback_numbered_questions_and_ignores_regular_lists() {
+        let calc_text = "\nQual formato/tecnologia você prefere para a calculadora?\n\
+- [1] (Recommended) App Web standalone (HTML/CSS/JS em arquivo único)\n\
+- [2] CLI ou GUI em Python\n\
+- [3] Funcionalidade integrada dentro do app Tucano (Rust/iced)\n\
+- [4] Binário/exemplo standalone em Rust\n\n\
+Qual nível de funcionalidades você deseja?\n\
+- [1] (Recommended) Científica/completa (básicas + %, potência, raiz, histórico)\n\
+- [2] Básica (soma, subtração, multiplicação, divisão)\n";
+
+        let qs = parse_fallback_questions_from_text(calc_text).expect("should parse fallback");
+        assert_eq!(qs.len(), 2);
+        assert_eq!(qs[0].options.len(), 4);
+        assert_eq!(qs[1].options.len(), 2);
+        assert!(!qs[0].is_multi_select);
+
+        // Regular markdown bullet lists must NOT trigger the question bar
+        let regular_list = "Itens alterados:\n- item 1\n- item 2\n\nPassos:\n- abrir\n- fechar\n";
+        assert!(parse_fallback_questions_from_text(regular_list).is_none());
+
+        // Numbered list inside a fenced code block must NOT trigger
+        let fenced = "Exemplo:\n```md\nPergunta?\n- [1] Um\n- [2] Dois\n```\n";
+        assert!(parse_fallback_questions_from_text(fenced).is_none());
+
+        // Only 1 option is not a valid choice question
+        let single_opt = "Pergunta?\n- [1] Única opção\n";
+        assert!(parse_fallback_questions_from_text(single_opt).is_none());
+    }
+
+    #[test]
+    fn pending_questions_toggle_other_and_format_prompt() {
+        assert_eq!(
+            split_recommended_prefix("(Recommended) App Web"),
+            ("App Web", true)
+        );
+        assert_eq!(
+            split_recommended_prefix("(Recomendado) Básica"),
+            ("Básica", true)
+        );
+        assert_eq!(split_recommended_prefix("Python"), ("Python", false));
+
+        let mut pq = PendingQuestions::new(
+            "tc-1".into(),
+            "sid-1".into(),
+            Some(10),
+            vec![
+                AgentQuestion {
+                    question: "Qual formato?".into(),
+                    options: vec!["(Recommended) Web".into(), "Python".into()],
+                    is_multi_select: false,
+                },
+                AgentQuestion {
+                    question: "Quais extras?".into(),
+                    options: vec!["Histórico".into(), "Teclado".into()],
+                    is_multi_select: true,
+                },
+            ],
+        );
+        assert!(!pq.can_submit());
+        assert_eq!(pq.answered_count(), 0);
+
+        // Single select replaces previous and clears "other"
+        pq.set_other_text(0, "CLI em Go".into());
+        assert!(pq.is_question_answered(0));
+        pq.toggle_option(0, 0);
+        assert_eq!(pq.selected[0], vec![0]);
+        assert!(!pq.other_selected[0]);
+
+        // Next unanswered jumps to Q2 (index 1)
+        assert_eq!(pq.next_unanswered_after(0), Some(1));
+
+        // Multi select toggles and combines with "Outro..."
+        pq.toggle_option(1, 0);
+        pq.toggle_option(1, 1);
+        pq.toggle_option(1, 0); // deselect Histórico
+        pq.set_other_text(1, "Modo escuro".into());
+        assert_eq!(pq.selected[1], vec![1]);
+        assert_eq!(pq.answered_count(), 2);
+        assert!(pq.can_submit());
+        assert_eq!(pq.next_unanswered_after(1), None);
+
+        let prompt = pq.format_answers_prompt();
+        assert_eq!(
+            prompt,
+            "1. Qual formato?\nResposta: Web\n\n2. Quais extras?\nResposta: Teclado, Modo escuro"
+        );
     }
 }

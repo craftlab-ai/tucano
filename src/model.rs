@@ -280,6 +280,8 @@ pub struct ConvRuntime {
     pub turn_started: Option<Instant>,
     pub active_agent_msg_id: Option<usize>,
     pub pending_permission: Option<crate::acp::PendingPermission>,
+    pub pending_questions: Option<crate::acp::PendingQuestions>,
+    pub dismissed_question_msg_id: Option<usize>,
     pub queued_prompt: Option<crate::acp::PromptPayload>,
     pub queued_prompts: VecDeque<String>,
     pub context_used: u64,
