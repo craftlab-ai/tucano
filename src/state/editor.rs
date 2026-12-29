@@ -22,9 +22,13 @@ impl TucanoApp {
     }
 
     pub fn total_lsp_diagnostics(&self) -> (usize, usize) {
+        let root = self.active_cwd();
         let mut errs = 0usize;
         let mut warns = 0usize;
-        for items in self.lsp_diagnostics.values() {
+        for (path, items) in &self.lsp_diagnostics {
+            if !path_is_within(path, &root) {
+                continue;
+            }
             for d in items {
                 match d.severity {
                     DiagSeverity::Error => errs += 1,
@@ -228,13 +232,23 @@ impl TucanoApp {
 
     pub(super) fn build_lsp_errors_text(&self) -> String {
         let root = self.active_cwd();
+        let norm_root = normalize_path_key(&root);
         let mut lines = Vec::new();
         for (path, items) in &self.lsp_diagnostics {
+            if !path_is_within(path, &root) {
+                continue;
+            }
             let rel = path
                 .strip_prefix(&root)
-                .unwrap_or(path)
-                .to_string_lossy()
-                .replace('\\', "/");
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|_| {
+                    let norm_path = normalize_path_key(path);
+                    if let Some(rest) = norm_path.strip_prefix(&norm_root) {
+                        rest.trim_start_matches('/').to_string()
+                    } else {
+                        path.to_string_lossy().replace('\\', "/")
+                    }
+                });
             for d in items {
                 let sev = match d.severity {
                     DiagSeverity::Error => "ERRO",

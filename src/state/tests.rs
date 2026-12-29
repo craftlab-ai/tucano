@@ -2433,3 +2433,368 @@ fn control_open_project_persists_new_project() {
         .iter()
         .any(|p| p.path == second_proj));
 }
+
+#[test]
+fn orphan_permission_and_ask_questions_are_discarded() {
+    let td = TestDir::new("orphan_acp_events");
+    let mut app = test_app(&td.path);
+    app.mode = Mode::Auto;
+    let (acp_tx, mut acp_rx) = mpsc::unbounded_channel();
+    app.acp_tx = Some(acp_tx);
+    app.conversations[0].agy_conversation_id = Some("sid-active".into());
+
+    // Orphan PermissionRequest (even with Auto mode) must NOT auto-allow or attach to active conv
+    let _ = app.update(Message::Acp(AcpEvent::PermissionRequest {
+        worker_key: MAIN_WORKER.into(),
+        request: PendingPermission {
+            rpc_id: 99,
+            session_id: "sid-closed".into(),
+            title: "Executar comando?".into(),
+            is_question: false,
+            warning: None,
+            options: vec![PermissionOption {
+                option_id: "allow".into(),
+                name: "Permitir".into(),
+                kind: "allow".into(),
+                warning: None,
+            }],
+        },
+    }));
+    assert!(app.active_runtime().and_then(|r| r.pending_permission.as_ref()).is_none());
+    assert!(acp_rx.try_recv().is_err());
+    assert_eq!(
+        app.composer_notice.as_deref(),
+        Some("Evento órfão ignorado (sessão encerrada).")
+    );
+
+    app.composer_notice = None;
+    let _ = app.update(Message::Acp(AcpEvent::AskQuestions {
+        session_id: "sid-closed".into(),
+        tool_call_id: "tc-orphan".into(),
+        questions: vec![crate::acp::AgentQuestion {
+            question: "Qual opção?".into(),
+            options: vec!["A".into(), "B".into()],
+            is_multi_select: false,
+        }],
+    }));
+    assert!(app.active_runtime().and_then(|r| r.pending_questions.as_ref()).is_none());
+    assert_eq!(
+        app.composer_notice.as_deref(),
+        Some("Evento órfão ignorado (sessão encerrada).")
+    );
+}
+
+#[test]
+fn abort_inflight_turns_clears_queued_prompts_and_connected_scopes_caps() {
+    let td = TestDir::new("abort_clears_queue_caps");
+    let mut app = test_app(&td.path);
+    app.acp_supports_image = true;
+    app.acp_supports_embedded_context = true;
+    app.acp_mcp_capabilities = McpCapabilities {
+        http: true,
+        sse: true,
+    };
+
+    // Non-main worker Connected must NOT overwrite global capabilities
+    let _ = app.update(Message::Acp(AcpEvent::Connected {
+        worker_key: worktree_worker_key(99),
+        supports_image: false,
+        supports_embedded_context: false,
+        mcp_capabilities: McpCapabilities::default(),
+    }));
+    assert!(app.acp_supports_image);
+    assert!(app.acp_supports_embedded_context);
+    assert!(app.acp_mcp_capabilities.http);
+    assert!(app.acp_mcp_capabilities.sse);
+
+    // Queue prompts on MAIN_WORKER conversation and abort
+    let rt = app.runtimes.entry(1).or_default();
+    rt.running = true;
+    rt.queued_prompts.push_back("primeiro".into());
+    rt.queued_prompts.push_back("segundo".into());
+    app.cancel_deadlines.insert(1, Instant::now() + Duration::from_secs(5));
+
+    app.abort_inflight_turns_for_worker(MAIN_WORKER, "abortado");
+    let rt = app.runtimes.get(&1).expect("runtime exists");
+    assert!(!rt.running);
+    assert!(rt.queued_prompts.is_empty());
+    assert!(!app.cancel_deadlines.contains_key(&1));
+}
+
+#[test]
+fn background_turn_finished_ignores_local_ui_slash_commands() {
+    let td = TestDir::new("bg_turn_ui_slash");
+    let mut app = test_app(&td.path);
+    let (acp_tx, mut acp_rx) = mpsc::unbounded_channel();
+    app.acp_tx = Some(acp_tx);
+    app.acp_connected = true;
+    app.agy_available = true;
+    app.page = Page::Conversation;
+    app.panel_tab = PanelTab::Files;
+    app.mode = Mode::Auto;
+
+    app.conversations[0].agy_conversation_id = Some("sid-bg".into());
+    app.conversations.push(Conversation {
+        id: 2,
+        project_id: 1,
+        agy_conversation_id: Some("sid-fg".into()),
+        worktree_path: None,
+        worktree_branch: None,
+        title: "Ativa".into(),
+        created: Local::now(),
+        updated_at: None,
+        pinned: false,
+        messages: Vec::new(),
+        artifacts: Vec::new(),
+        active_artifact: None,
+    });
+    app.active_conversation_id = 2;
+    let rt = app.runtimes.entry(1).or_default();
+    rt.running = true;
+    rt.queued_prompts.push_back("/review".into());
+    rt.queued_prompts.push_back("/skills".into());
+    rt.queued_prompts.push_back("/plan".into());
+    rt.queued_prompts.push_back("continuar tarefa".into());
+
+    let _ = app.update(Message::Acp(AcpEvent::TurnFinished {
+        session_id: "sid-bg".into(),
+        stop_reason: "end_turn".into(),
+        total_tokens: None,
+        error: None,
+    }));
+
+    assert_eq!(app.page, Page::Conversation);
+    assert_eq!(app.panel_tab, PanelTab::Files);
+    assert_eq!(app.mode, Mode::Auto);
+    assert!(app.runtimes[&1].queued_prompts.is_empty());
+    let mut sent_text = None;
+    while let Ok(cmd) = acp_rx.try_recv() {
+        if let AcpCommand::SendPrompt { payload, .. } = cmd {
+            sent_text = Some(payload.text);
+        }
+    }
+    assert_eq!(sent_text.as_deref(), Some("continuar tarefa"));
+}
+
+#[test]
+fn teardown_workspace_resources_closes_all_wt_tabs_worker_and_lsp() {
+    let td = TestDir::new("teardown_wt_resources");
+    let mut app = test_app(&td.path);
+    let (pty_tx, mut pty_rx) = mpsc::unbounded_channel();
+    let (acp_tx, mut acp_rx) = mpsc::unbounded_channel();
+    app.pty_tx = Some(pty_tx);
+    app.acp_tx = Some(acp_tx);
+
+    let wt_dir = td.path.join("wt-feat");
+    let other_dir = td.path.join("wt-feat2");
+    std::fs::create_dir_all(&wt_dir).expect("create wt_dir");
+    std::fs::create_dir_all(&other_dir).expect("create other_dir");
+
+    app.conversations[0].worktree_path = Some(wt_dir.clone());
+    app.conversations[0].worktree_branch = Some("tucano/feat".into());
+
+    let key1 = wt_dir.to_string_lossy().into_owned();
+    let key2 = format!("{}#2", key1);
+    let other_key = other_dir.to_string_lossy().into_owned();
+
+    app.terminal_tabs = vec![
+        TerminalTab {
+            id: 1,
+            title: "Terminal 1".into(),
+            cwd: wt_dir.clone(),
+            pty_key: key1.clone(),
+        },
+        TerminalTab {
+            id: 2,
+            title: "Terminal 2".into(),
+            cwd: wt_dir.clone(),
+            pty_key: key2.clone(),
+        },
+        TerminalTab {
+            id: 3,
+            title: "Outro".into(),
+            cwd: other_dir.clone(),
+            pty_key: other_key.clone(),
+        },
+    ];
+    app.active_terminal_tab.insert(wt_dir.clone(), 2);
+    app.active_terminal_tab.insert(other_dir.clone(), 3);
+    for k in [&key1, &key2, &other_key] {
+        app.pty_spawned.insert(k.clone());
+        app.pty_buffers.insert(k.clone(), TerminalBuffer::default());
+        app.pty_active_gen.insert(k.clone(), 1);
+    }
+
+    let wt_file = wt_dir.join("src").join("lib.rs");
+    let other_file = other_dir.join("src").join("main.rs");
+    app.lsp_statuses.insert((LspKind::RustAnalyzer, wt_dir.clone()), LspStatus::Ready);
+    app.lsp_statuses.insert((LspKind::RustAnalyzer, other_dir.clone()), LspStatus::Ready);
+    app.lsp_diagnostics.insert(
+        wt_file,
+        vec![LspDiagnostic {
+            severity: DiagSeverity::Error,
+            line: 1,
+            col: 1,
+            message: "wt err".into(),
+            source: None,
+        }],
+    );
+    app.lsp_diagnostics.insert(
+        other_file.clone(),
+        vec![LspDiagnostic {
+            severity: DiagSeverity::Warning,
+            line: 2,
+            col: 1,
+            message: "other warn".into(),
+            source: None,
+        }],
+    );
+
+    app.teardown_workspace_resources(&wt_dir);
+
+    assert_eq!(app.terminal_tabs.len(), 1);
+    assert_eq!(app.terminal_tabs[0].pty_key, other_key);
+    assert!(!app.active_terminal_tab.contains_key(&wt_dir));
+    assert!(app.active_terminal_tab.contains_key(&other_dir));
+    assert!(!app.pty_spawned.contains(&key1));
+    assert!(!app.pty_spawned.contains(&key2));
+    assert!(app.pty_spawned.contains(&other_key));
+    assert!(!app.pty_buffers.contains_key(&key1));
+    assert!(!app.pty_buffers.contains_key(&key2));
+    assert!(!app.pty_active_gen.contains_key(&key1));
+    assert!(!app.pty_active_gen.contains_key(&key2));
+    assert!(!app.lsp_statuses.contains_key(&(LspKind::RustAnalyzer, wt_dir.clone())));
+    assert!(app.lsp_statuses.contains_key(&(LspKind::RustAnalyzer, other_dir)));
+    assert_eq!(app.lsp_diagnostics.len(), 1);
+    assert!(app.lsp_diagnostics.contains_key(&other_file));
+
+    let mut closed_keys = HashSet::new();
+    while let Ok(cmd) = pty_rx.try_recv() {
+        if let PtyCommand::Close { key } = cmd {
+            closed_keys.insert(key);
+        }
+    }
+    assert!(closed_keys.contains(&key1));
+    assert!(closed_keys.contains(&key2));
+    assert!(!closed_keys.contains(&other_key));
+
+    let mut closed_worker = None;
+    while let Ok(cmd) = acp_rx.try_recv() {
+        if let AcpCommand::CloseWorker { worker_key } = cmd {
+            closed_worker = Some(worker_key);
+        }
+    }
+    assert_eq!(closed_worker, Some(worktree_worker_key(1)));
+}
+
+#[test]
+fn new_conversation_resets_current_dir_away_from_worktree() {
+    let td = TestDir::new("new_conv_resets_cwd");
+    let mut app = test_app(&td.path);
+    let proj_dir = app.projects[0].path.clone();
+    let wt_dir = td.path.join("wt-old");
+    std::fs::create_dir_all(&wt_dir).expect("create wt_dir");
+    app.conversations[0].worktree_path = Some(wt_dir.clone());
+    app.conversations[0].worktree_branch = Some("tucano/old".into());
+    app.current_dir = wt_dir.clone();
+    app.expanded_dirs.insert(wt_dir);
+
+    let _ = app.update(Message::NewConversation);
+
+    assert_eq!(app.current_dir, proj_dir);
+    assert!(app.expanded_dirs.is_empty());
+}
+
+#[test]
+fn total_lsp_diagnostics_and_errors_text_filter_to_active_cwd() {
+    let td = TestDir::new("lsp_diag_filter");
+    let mut app = test_app(&td.path);
+    let proj_dir = app.projects[0].path.clone();
+    let other_dir = td.path.join("proj2");
+    std::fs::create_dir_all(&other_dir).expect("create other_dir");
+
+    app.lsp_diagnostics.insert(
+        proj_dir.join("src").join("main.rs"),
+        vec![
+            LspDiagnostic {
+                severity: DiagSeverity::Error,
+                line: 10,
+                col: 3,
+                message: "erro ativo".into(),
+                source: None,
+            },
+            LspDiagnostic {
+                severity: DiagSeverity::Warning,
+                line: 12,
+                col: 1,
+                message: "aviso ativo".into(),
+                source: None,
+            },
+        ],
+    );
+    app.lsp_diagnostics.insert(
+        other_dir.join("src").join("other.rs"),
+        vec![LspDiagnostic {
+            severity: DiagSeverity::Error,
+            line: 1,
+            col: 1,
+            message: "erro externo".into(),
+            source: None,
+        }],
+    );
+
+    assert_eq!(app.total_lsp_diagnostics(), (1, 1));
+    let txt = app.build_lsp_errors_text();
+    assert!(txt.contains("erro ativo"));
+    assert!(txt.contains("aviso ativo"));
+    assert!(!txt.contains("erro externo"));
+}
+
+#[test]
+fn cancel_turn_timeout_releases_stuck_running_state() {
+    let td = TestDir::new("cancel_timeout");
+    let mut app = test_app(&td.path);
+    let (acp_tx, _acp_rx) = mpsc::unbounded_channel();
+    app.acp_tx = Some(acp_tx);
+    app.acp_connected = true;
+    app.conversations[0].agy_conversation_id = Some("sid-stuck".into());
+    app.conversations[0].messages.push(ChatMessage {
+        id: 77,
+        role: Role::Agent,
+        mode: Mode::Auto,
+        text: String::new(),
+        attachments: Vec::new(),
+        work: None,
+        artifact_id: None,
+        created: Local::now(),
+        streaming: true,
+    });
+    app.runtimes.insert(
+        1,
+        ConvRuntime {
+            running: true,
+            turn_started: Some(Instant::now()),
+            active_agent_msg_id: Some(77),
+            ..Default::default()
+        },
+    );
+
+    let _ = app.update(Message::CancelTurn);
+    assert!(app.runtimes[&1].running);
+    assert!(app.runtimes[&1].cancel_requested);
+    assert!(app.cancel_deadlines.contains_key(&1));
+
+    // Simulate 10s elapsed
+    app.cancel_deadlines
+        .insert(1, Instant::now() - Duration::from_secs(1));
+    let _ = app.update(Message::ActivityPulseTick);
+
+    assert!(!app.runtimes[&1].running);
+    assert!(!app.runtimes[&1].cancel_requested);
+    assert!(!app.cancel_deadlines.contains_key(&1));
+    assert!(!app.conversations[0].messages[0].streaming);
+    assert_eq!(
+        app.composer_notice.as_deref(),
+        Some("Cancelamento expirou; turno liberado localmente.")
+    );
+}

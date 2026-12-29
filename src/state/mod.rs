@@ -19,8 +19,8 @@ use helpers::{
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead as _, BufReader, Cursor};
-use std::path::PathBuf;
-use std::time::Instant;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use chrono::{DateTime, Local};
@@ -65,6 +65,58 @@ use crate::theme::ThemeMode;
 use crate::worktree::{create_worktree, merge_worktree, remove_worktree, WorktreeInfo};
 
 pub const LOGO_BYTES: &[u8] = include_bytes!("../../tucano-logo-laranja-quadrado.png");
+
+pub(super) fn normalize_path_key(path: &Path) -> String {
+    let mut s = path.to_string_lossy().replace('\\', "/");
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(rest) = s.strip_prefix("//?/") {
+            if !rest.starts_with("UNC/") {
+                s = rest.to_string();
+            }
+        }
+        s = s.to_ascii_lowercase();
+    }
+    while s.len() > 1 && s.ends_with('/') {
+        if s.len() == 3 && s.as_bytes()[1] == b':' {
+            break;
+        }
+        s.pop();
+    }
+    s
+}
+
+pub(super) fn path_is_within(path: &Path, root: &Path) -> bool {
+    let p = normalize_path_key(path);
+    let r = normalize_path_key(root);
+    if r.is_empty() {
+        return false;
+    }
+    if p == r {
+        return true;
+    }
+    if r.ends_with('/') {
+        p.starts_with(&r)
+    } else {
+        p.starts_with(&r) && p.as_bytes().get(r.len()) == Some(&b'/')
+    }
+}
+
+async fn remove_worktree_with_retry(
+    repo_path: PathBuf,
+    wt_path: PathBuf,
+    branch: Option<String>,
+    delete_branch: bool,
+) -> Result<(), String> {
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let res =
+        remove_worktree(repo_path.clone(), wt_path.clone(), branch.clone(), delete_branch).await;
+    if res.is_ok() {
+        return Ok(());
+    }
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    remove_worktree(repo_path, wt_path, branch, delete_branch).await
+}
 
 pub fn sidebar_search_input_id() -> text_input::Id {
     text_input::Id::new("sidebar-search-input")
@@ -537,6 +589,7 @@ pub struct TucanoApp {
 
     // Per-conversation runtime state for real parallel execution
     pub runtimes: HashMap<usize, ConvRuntime>,
+    cancel_deadlines: HashMap<usize, Instant>,
     pub worktree_notice: Option<String>,
 
     pub current_dir: PathBuf,
@@ -927,6 +980,7 @@ impl TucanoApp {
             model_picker_open: false,
             model_search: String::new(),
             runtimes: HashMap::new(),
+            cancel_deadlines: HashMap::new(),
             worktree_notice: None,
             current_dir: active_cwd.clone(),
             expanded_dirs,
@@ -1193,7 +1247,7 @@ impl TucanoApp {
             .filter(|c| c.project_id == project_id)
             .filter(|c| q.is_empty() || c.title.to_lowercase().contains(&q))
             .collect();
-        items.sort_by(|a, b| b.pinned.cmp(&a.pinned));
+        items.sort_by_key(|c| !c.pinned);
         items
     }
 
@@ -1371,6 +1425,73 @@ impl TucanoApp {
     fn rebuild_tree(&mut self) {
         let root = self.active_cwd();
         self.tree_rows = build_visible_tree(&root, &self.expanded_dirs, 500);
+    }
+
+    pub(super) fn teardown_workspace_resources(&mut self, wt_path: &Path) {
+        let wt_exact = normalize_path_key(wt_path);
+        let wt_prefix = format!("{}#", wt_exact);
+        let matches_wt_pty_key = |k: &str| {
+            let norm = normalize_path_key(Path::new(k));
+            norm == wt_exact || norm.starts_with(&wt_prefix)
+        };
+
+        let mut pty_keys: HashSet<String> = HashSet::new();
+        pty_keys.insert(wt_path.to_string_lossy().into_owned());
+
+        self.terminal_tabs.retain(|t| {
+            let drop_tab = normalize_path_key(&t.cwd) == wt_exact || matches_wt_pty_key(&t.pty_key);
+            if drop_tab {
+                pty_keys.insert(t.pty_key.clone());
+            }
+            !drop_tab
+        });
+        self.active_terminal_tab
+            .retain(|cwd, _| normalize_path_key(cwd) != wt_exact);
+
+        for k in &self.pty_spawned {
+            if matches_wt_pty_key(k) {
+                pty_keys.insert(k.clone());
+            }
+        }
+        for k in self.pty_buffers.keys() {
+            if matches_wt_pty_key(k) {
+                pty_keys.insert(k.clone());
+            }
+        }
+        for k in self.pty_active_gen.keys() {
+            if matches_wt_pty_key(k) {
+                pty_keys.insert(k.clone());
+            }
+        }
+
+        self.pty_spawned.retain(|k| !matches_wt_pty_key(k));
+        self.pty_buffers.retain(|k, _| !matches_wt_pty_key(k));
+        self.pty_active_gen.retain(|k, _| !matches_wt_pty_key(k));
+
+        if let Some(tx) = &self.pty_tx {
+            for key in pty_keys {
+                let _ = tx.send(PtyCommand::Close { key });
+            }
+        }
+
+        let wt_worker_keys: Vec<String> = self
+            .conversations
+            .iter()
+            .filter(|c| {
+                c.worktree_path
+                    .as_deref()
+                    .is_some_and(|p| normalize_path_key(p) == wt_exact)
+            })
+            .map(|c| worktree_worker_key(c.id))
+            .collect();
+        for worker_key in wt_worker_keys {
+            self.send_acp(AcpCommand::CloseWorker { worker_key });
+        }
+
+        self.lsp_statuses
+            .retain(|(_, root), _| !path_is_within(root, wt_path));
+        self.lsp_diagnostics
+            .retain(|path, _| !path_is_within(path, wt_path));
     }
 
 
@@ -1763,15 +1884,29 @@ impl TucanoApp {
                 let conv_id = self.create_new_conversation(proj_id);
                 self.push_nav(conv_id);
                 self.page = Page::Conversation;
+                self.copied_msg_id = None;
                 self.composer_input.clear();
                 self.composer_images.clear();
                 self.composer_mentions.clear();
                 self.renaming_conversation_id = None;
                 self.rename_conversation_input.clear();
                 self.confirm_delete_conversation = None;
+                self.confirm_discard_file = None;
+                self.active_comment_target = None;
+                self.active_comment_draft.clear();
                 self.close_all_overlays();
+                self.current_dir = self.active_cwd();
+                self.expanded_dirs.clear();
+                self.rebuild_tree();
+                if self.panel_tab == PanelTab::Terminal {
+                    self.ensure_pty_for_active();
+                }
                 self.ensure_session_for_active();
                 self.persist_state();
+                return Task::batch([
+                    self.trigger_review_refresh(),
+                    self.trigger_page_scan(),
+                ]);
             }
             Message::ForkConversation => {
                 let Some(src) = self.active_conversation().cloned() else {
@@ -1815,10 +1950,20 @@ impl TucanoApp {
                 self.active_conversation_id = new_conv_id;
                 self.push_nav(new_conv_id);
                 self.page = Page::Conversation;
+                self.copied_msg_id = None;
                 self.renaming_conversation_id = None;
                 self.rename_conversation_input.clear();
                 self.confirm_delete_conversation = None;
+                self.confirm_discard_file = None;
+                self.active_comment_target = None;
+                self.active_comment_draft.clear();
                 self.close_all_overlays();
+                self.current_dir = self.active_cwd();
+                self.expanded_dirs.clear();
+                self.rebuild_tree();
+                if self.panel_tab == PanelTab::Terminal {
+                    self.ensure_pty_for_active();
+                }
                 self.persist_state();
 
                 if let Some(source_sid) = src.agy_conversation_id {
@@ -1835,6 +1980,10 @@ impl TucanoApp {
                 } else {
                     self.ensure_session_for_active();
                 }
+                return Task::batch([
+                    self.trigger_review_refresh(),
+                    self.trigger_page_scan(),
+                ]);
             }
             Message::DeleteConversation(conv_id) => {
                 self.confirm_delete_conversation = None;
@@ -1846,10 +1995,12 @@ impl TucanoApp {
                     (
                         c.project_id,
                         c.worktree_path.clone(),
+                        c.worktree_branch.clone(),
                         c.agy_conversation_id.clone(),
                     )
                 });
-                let Some((deleted_proj_id, wt_path_opt, agy_sid_opt)) = conv_info else {
+                let Some((deleted_proj_id, wt_path_opt, wt_branch_opt, agy_sid_opt)) = conv_info
+                else {
                     return Task::none();
                 };
                 let removed_wt = wt_path_opt.is_some();
@@ -1858,20 +2009,16 @@ impl TucanoApp {
                 } else {
                     MAIN_WORKER.into()
                 };
-                if removed_wt {
-                    self.send_acp(AcpCommand::CloseWorker {
-                        worker_key: worker_key.clone(),
-                    });
-                    if let Some(wt_path) = wt_path_opt {
-                        let pty_key = wt_path.to_string_lossy().into_owned();
-                        if let Some(tx) = &self.pty_tx {
-                            let _ = tx.send(PtyCommand::Close {
-                                key: pty_key.clone(),
-                            });
-                        }
-                        self.pty_spawned.remove(&pty_key);
-                        self.pty_buffers.remove(&pty_key);
-                        self.pty_active_gen.remove(&pty_key);
+                let mut wt_remove_task = Task::none();
+                if let Some(wt_path) = wt_path_opt {
+                    self.teardown_workspace_resources(&wt_path);
+                    if let Some(proj) =
+                        self.projects.iter().find(|p| p.id == deleted_proj_id).cloned()
+                    {
+                        wt_remove_task = Task::perform(
+                            remove_worktree_with_retry(proj.path, wt_path, wt_branch_opt, true),
+                            |_| Message::Noop,
+                        );
                     }
                 } else if self.runtimes.get(&conv_id).is_some_and(|r| r.running) {
                     if let Some(sid) = &agy_sid_opt {
@@ -1882,9 +2029,13 @@ impl TucanoApp {
                     }
                 }
                 if let Some(sid) = agy_sid_opt {
-                    self.loaded_sessions.remove(&(worker_key, sid));
+                    self.loaded_sessions.remove(&(worker_key.clone(), sid));
+                }
+                if removed_wt {
+                    self.loaded_sessions.retain(|(wk, _)| wk != &worker_key);
                 }
                 self.runtimes.remove(&conv_id);
+                self.cancel_deadlines.remove(&conv_id);
 
                 if self.conversations.len() <= 1 {
                     let now = Local::now();
@@ -1913,6 +2064,7 @@ impl TucanoApp {
                         self.ensure_session_for_active();
                         self.persist_state();
                         return Task::batch([
+                            wt_remove_task,
                             self.trigger_review_refresh(),
                             self.trigger_page_scan(),
                         ]);
@@ -1955,16 +2107,25 @@ impl TucanoApp {
                         if self.nav_history.is_empty() {
                             self.nav_history.push(next_cid);
                             self.nav_index = 0;
-                            return self.switch_to_conversation(next_cid, false);
+                            return Task::batch([
+                                wt_remove_task,
+                                self.switch_to_conversation(next_cid, false),
+                            ]);
                         }
                         self.nav_index = new_index.min(self.nav_history.len() - 1);
                         let at_cursor = self.nav_history.get(self.nav_index) == Some(&next_cid);
-                        return self.switch_to_conversation(next_cid, !at_cursor);
+                        return Task::batch([
+                            wt_remove_task,
+                            self.switch_to_conversation(next_cid, !at_cursor),
+                        ]);
                     }
                 } else {
                     self.nav_index = new_index.min(self.nav_history.len().saturating_sub(1));
                 }
                 self.persist_state();
+                if removed_wt {
+                    return wt_remove_task;
+                }
             }
             Message::CreateWorktreeConversation(proj_id, custom_name) => {
                 let Some(proj) = self.projects.iter().find(|p| p.id == proj_id).cloned() else {
@@ -2047,21 +2208,10 @@ impl TucanoApp {
                 let wt_worker = worktree_worker_key(conv.id);
                 self.abort_inflight_turns_for_worker(&wt_worker, "Worktree removido.");
                 self.loaded_sessions.retain(|(wk, _)| wk != &wt_worker);
-                self.send_acp(AcpCommand::CloseWorker {
-                    worker_key: wt_worker,
-                });
-                let pty_key = wt_path.to_string_lossy().into_owned();
-                if let Some(tx) = &self.pty_tx {
-                    let _ = tx.send(PtyCommand::Close {
-                        key: pty_key.clone(),
-                    });
-                }
-                self.pty_spawned.remove(&pty_key);
-                self.pty_buffers.remove(&pty_key);
-                self.pty_active_gen.remove(&pty_key);
+                self.teardown_workspace_resources(&wt_path);
                 self.worktree_notice = Some("Removendo worktree...".into());
                 return Task::perform(
-                    remove_worktree(proj.path, wt_path, conv.worktree_branch, true),
+                    remove_worktree_with_retry(proj.path, wt_path, conv.worktree_branch, true),
                     move |res| Message::WorktreeRemoved(conv.id, res),
                 );
             }
@@ -2158,6 +2308,52 @@ impl TucanoApp {
             }
             Message::ActivityPulseTick => {
                 self.activity_pulse_phase = self.activity_pulse_phase.wrapping_add(1) % 4;
+                let now = Instant::now();
+                let expired: Vec<usize> = self
+                    .cancel_deadlines
+                    .iter()
+                    .filter_map(|(&cid, &deadline)| (now >= deadline).then_some(cid))
+                    .collect();
+                let mut released_any = false;
+                for cid in expired {
+                    self.cancel_deadlines.remove(&cid);
+                    if let Some(rt) = self.runtimes.get_mut(&cid) {
+                        if rt.running && rt.cancel_requested {
+                            rt.running = false;
+                            rt.cancel_requested = false;
+                            rt.pending_permission = None;
+                            let elapsed = rt
+                                .turn_started
+                                .take()
+                                .map(|t| t.elapsed().as_secs_f32())
+                                .unwrap_or(0.01);
+                            rt.active_agent_msg_id = None;
+                            if let Some(conv) = self.conversations.iter_mut().find(|c| c.id == cid)
+                            {
+                                for msg in &mut conv.messages {
+                                    if msg.streaming {
+                                        msg.streaming = false;
+                                        if let Some(w) = msg.work.as_mut() {
+                                            w.seconds = elapsed.max(0.01);
+                                        }
+                                        if msg.text.trim().is_empty() {
+                                            msg.text =
+                                                "Cancelamento expirou; turno liberado localmente."
+                                                    .into();
+                                        }
+                                    }
+                                }
+                                conv.updated_at = Some(Local::now().timestamp());
+                            }
+                            released_any = true;
+                        }
+                    }
+                }
+                if released_any {
+                    self.composer_notice =
+                        Some("Cancelamento expirou; turno liberado localmente.".into());
+                    self.persist_state();
+                }
             }
             Message::ComposerChanged(v) => {
                 self.composer_input = v;
@@ -2423,7 +2619,7 @@ impl TucanoApp {
                 }
 
                 if had_queued || sid_opt.is_none() || acp_disconnected {
-                    let mut target_msg_id = None;
+                    self.cancel_deadlines.remove(&cid);
                     let mut elapsed = 0.01f32;
                     if let Some(rt) = self.runtimes.get_mut(&cid) {
                         rt.running = false;
@@ -2433,20 +2629,18 @@ impl TucanoApp {
                             .take()
                             .map(|t| t.elapsed().as_secs_f32())
                             .unwrap_or(0.01);
-                        target_msg_id = rt.active_agent_msg_id.take();
+                        rt.active_agent_msg_id = None;
                         rt.pending_permission = None;
                     }
                     if let Some(conv) = self.active_conversation_mut() {
                         for msg in &mut conv.messages {
-                            if msg.streaming || target_msg_id == Some(msg.id) {
-                                if msg.streaming {
-                                    msg.streaming = false;
-                                    if let Some(w) = msg.work.as_mut() {
-                                        w.seconds = elapsed.max(0.01);
-                                    }
-                                    if msg.text.trim().is_empty() {
-                                        msg.text = "Execução cancelada pelo usuário.".into();
-                                    }
+                            if msg.streaming {
+                                msg.streaming = false;
+                                if let Some(w) = msg.work.as_mut() {
+                                    w.seconds = elapsed.max(0.01);
+                                }
+                                if msg.text.trim().is_empty() {
+                                    msg.text = "Execução cancelada pelo usuário.".into();
                                 }
                             }
                         }
@@ -2455,6 +2649,10 @@ impl TucanoApp {
                     self.persist_state();
                 } else if let Some(rt) = self.runtimes.get_mut(&cid) {
                     rt.pending_permission = None;
+                    if rt.running {
+                        self.cancel_deadlines
+                            .insert(cid, Instant::now() + Duration::from_secs(10));
+                    }
                 }
             }
             Message::ResendPromptForMessage(agent_msg_id) => {

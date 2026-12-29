@@ -3,6 +3,19 @@ use iced::Task;
 
 use super::*;
 
+fn is_local_ui_slash_command(prompt: &str) -> bool {
+    let cmd = prompt
+        .trim()
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(
+        cmd.as_str(),
+        "/review" | "/diff" | "/skills" | "/plan" | "/run" | "/exec" | "/worktree"
+    )
+}
+
 impl TucanoApp {
     pub(super) fn send_acp(&self, cmd: AcpCommand) {
         if let Some(tx) = &self.acp_tx {
@@ -104,7 +117,6 @@ impl TucanoApp {
 
         let mut changed = false;
         for cid in target_cids {
-            let mut target_msg_id = None;
             let mut elapsed = 0.01f32;
             if let Some(rt) = self.runtimes.get_mut(&cid) {
                 elapsed = rt
@@ -112,27 +124,27 @@ impl TucanoApp {
                     .take()
                     .map(|t| t.elapsed().as_secs_f32())
                     .unwrap_or(0.01);
-                target_msg_id = rt.active_agent_msg_id.take();
+                rt.active_agent_msg_id = None;
                 rt.running = false;
                 rt.cancel_requested = false;
                 rt.pending_permission = None;
                 rt.pending_questions = None;
                 rt.queued_prompt = None;
+                rt.queued_prompts.clear();
             }
+            self.cancel_deadlines.remove(&cid);
             if let Some(conv) = self.conversations.iter_mut().find(|c| c.id == cid) {
                 for msg in &mut conv.messages {
-                    if msg.streaming || target_msg_id == Some(msg.id) {
-                        if msg.streaming {
-                            msg.streaming = false;
-                            if let Some(w) = msg.work.as_mut() {
-                                w.seconds = elapsed.max(0.01);
-                            }
-                            if !msg.text.is_empty() {
-                                msg.text.push_str("\n\n");
-                            }
-                            msg.text.push_str(reason);
-                            changed = true;
+                    if msg.streaming {
+                        msg.streaming = false;
+                        if let Some(w) = msg.work.as_mut() {
+                            w.seconds = elapsed.max(0.01);
                         }
+                        if !msg.text.is_empty() {
+                            msg.text.push_str("\n\n");
+                        }
+                        msg.text.push_str(reason);
+                        changed = true;
                     }
                 }
                 if changed {
@@ -157,11 +169,11 @@ impl TucanoApp {
                 supports_embedded_context,
                 mcp_capabilities,
             } => {
-                self.acp_supports_image = supports_image;
-                self.acp_supports_embedded_context = supports_embedded_context;
-                self.acp_mcp_capabilities = mcp_capabilities;
                 self.loaded_sessions.retain(|(wk, _)| wk != &worker_key);
                 if worker_key == MAIN_WORKER {
+                    self.acp_supports_image = supports_image;
+                    self.acp_supports_embedded_context = supports_embedded_context;
+                    self.acp_mcp_capabilities = mcp_capabilities;
                     self.acp_connected = true;
                     self.acp_reconnecting = None;
                     self.agy_status_error = None;
@@ -344,6 +356,16 @@ impl TucanoApp {
                 worker_key,
                 request,
             } => {
+                let Some(conv_id) = self
+                    .conversations
+                    .iter()
+                    .find(|c| c.agy_conversation_id.as_deref() == Some(&request.session_id))
+                    .map(|c| c.id)
+                else {
+                    self.composer_notice =
+                        Some("Evento órfão ignorado (sessão encerrada).".into());
+                    return Task::none();
+                };
                 let can_auto = !request.is_question
                     && request.warning.is_none()
                     && matches!(self.mode, Mode::Auto | Mode::AcceptEdits);
@@ -358,32 +380,24 @@ impl TucanoApp {
                         return Task::none();
                     }
                 }
-                if let Some(conv) = self
-                    .conversations
-                    .iter()
-                    .find(|c| c.agy_conversation_id.as_deref() == Some(&request.session_id))
-                {
-                    let rt = self.runtimes.entry(conv.id).or_default();
-                    rt.pending_permission = Some(request);
-                } else {
-                    let rt = self
-                        .runtimes
-                        .entry(self.active_conversation_id)
-                        .or_default();
-                    rt.pending_permission = Some(request);
-                }
+                let rt = self.runtimes.entry(conv_id).or_default();
+                rt.pending_permission = Some(request);
             }
             AcpEvent::AskQuestions {
                 session_id,
                 tool_call_id,
                 questions,
             } => {
-                let cid = self
+                let Some(cid) = self
                     .conversations
                     .iter()
                     .find(|c| c.agy_conversation_id.as_deref() == Some(&session_id))
                     .map(|c| c.id)
-                    .unwrap_or(self.active_conversation_id);
+                else {
+                    self.composer_notice =
+                        Some("Evento órfão ignorado (sessão encerrada).".into());
+                    return Task::none();
+                };
                 let rt = self.runtimes.entry(cid).or_default();
                 let already_same = rt
                     .pending_questions
@@ -441,6 +455,8 @@ impl TucanoApp {
                     finished_msg = Some((msg.id, msg.text.clone()));
                 }
                 let next_queued = if let Some(cid) = cid_opt {
+                    self.cancel_deadlines.remove(&cid);
+                    let is_bg = cid != self.active_conversation_id;
                     let next = {
                         let rt = self.runtimes.entry(cid).or_default();
                         rt.running = false;
@@ -465,7 +481,20 @@ impl TucanoApp {
                             }
                         }
                         if succeeded && rt.pending_questions.is_none() {
-                            rt.queued_prompts.pop_front().map(|p| (cid, p))
+                            let mut chosen = None;
+                            while let Some(p) = rt.queued_prompts.pop_front() {
+                                if is_bg && is_local_ui_slash_command(&p) {
+                                    let cmd = p.split_whitespace().next().unwrap_or(&p);
+                                    self.composer_notice = Some(format!(
+                                        "Comando local '{}' ignorado em conversa em segundo plano.",
+                                        cmd
+                                    ));
+                                    continue;
+                                }
+                                chosen = Some((cid, p));
+                                break;
+                            }
+                            chosen
                         } else {
                             None
                         }
