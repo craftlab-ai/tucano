@@ -545,9 +545,12 @@ fn startup_hydration_preserves_missing_paths_and_backs_up_corrupt_state() {
     let corrupt_path = td.path.join("state.json");
     std::fs::write(&corrupt_path, "{broken json").unwrap();
     let (_app, _) = TucanoApp::from_state_path(corrupt_path.clone());
-    let bak_path = td.path.join("state.json.bak");
-    assert!(bak_path.exists());
-    assert_eq!(std::fs::read_to_string(&bak_path).unwrap(), "{broken json");
+    let corrupt_backup = td.path.join("state.json.corrupt");
+    assert!(corrupt_backup.exists());
+    assert_eq!(
+        std::fs::read_to_string(&corrupt_backup).unwrap(),
+        "{broken json"
+    );
 
     let valid_missing_path = td.path.join("missing_proj_state.json");
     let persisted = PersistedState {
