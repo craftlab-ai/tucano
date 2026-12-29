@@ -10,9 +10,6 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-#[cfg(target_os = "windows")]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
 const MAX_WS_FRAME_BYTES: usize = 32 * 1024 * 1024;
 const CDP_IO_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -454,12 +451,12 @@ pub async fn capture_page_preview(
     .stdout(Stdio::null())
     .stderr(Stdio::null())
     .kill_on_drop(true);
-    #[cfg(target_os = "windows")]
-    cmd.creation_flags(CREATE_NO_WINDOW);
+    crate::process_host::apply_no_window(&mut cmd);
 
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Falha ao iniciar navegador CDP: {}", e))?;
+    let _job = child.id().and_then(crate::process_host::attach_child_pid);
 
     let mut ws_path = None;
     for _ in 0..30 {
@@ -525,6 +522,8 @@ pub async fn capture_page_preview(
 
     let _ = child.kill().await;
     let _ = child.wait().await;
+    // Drop the Job Object before removing user_data_dir so Chromium child trees release file locks.
+    drop(_job);
     drop(temp_dir_guard);
     result
 }

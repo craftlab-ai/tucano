@@ -370,9 +370,24 @@ pub enum PtyEvent {
 
 struct PtySessionHandle {
     session_id: u64,
-    writer: Box<dyn Write + Send>,
+    write_tx: mpsc::Sender<Vec<u8>>,
     master: Box<dyn MasterPty + Send>,
     child: Box<dyn Child + Send + Sync>,
+}
+
+fn close_pty_session(old: PtySessionHandle) {
+    tokio::task::spawn_blocking(move || {
+        let PtySessionHandle {
+            write_tx,
+            master,
+            mut child,
+            ..
+        } = old;
+        drop(write_tx);
+        drop(master);
+        let _ = child.kill();
+        let _ = child.wait();
+    });
 }
 
 pub fn subscription() -> Subscription<PtyEvent> {
@@ -406,8 +421,8 @@ fn pty_stream() -> impl iced::futures::Stream<Item = PtyEvent> {
                     };
                     match cmd {
                         PtyCommand::Spawn { key, cwd, cols, rows } => {
-                            if let Some(mut old) = sessions.remove(&key) {
-                                let _ = old.child.kill();
+                            if let Some(old) = sessions.remove(&key) {
+                                close_pty_session(old);
                             }
                             let session_id = next_session_id;
                             next_session_id = next_session_id.wrapping_add(1).max(1);
@@ -426,13 +441,23 @@ fn pty_stream() -> impl iced::futures::Stream<Item = PtyEvent> {
                             }
                         }
                         PtyCommand::Write { key, data } => {
-                            if let Some(sess) = sessions.get_mut(&key) {
-                                if let Err(e) = sess.writer.write_all(&data).and_then(|()| sess.writer.flush()) {
-                                    let _ = out.send(PtyEvent::Error {
-                                        key,
-                                        session_id: sess.session_id,
-                                        message: format!("Erro ao escrever no PTY: {}", e),
-                                    }).await;
+                            if let Some(sess) = sessions.get(&key) {
+                                match sess.write_tx.try_send(data) {
+                                    Ok(()) => {}
+                                    Err(mpsc::error::TrySendError::Full(_)) => {
+                                        let _ = out.send(PtyEvent::Error {
+                                            key,
+                                            session_id: sess.session_id,
+                                            message: "Buffer de escrita do PTY cheio; tente novamente.".into(),
+                                        }).await;
+                                    }
+                                    Err(mpsc::error::TrySendError::Closed(_)) => {
+                                        let _ = out.send(PtyEvent::Error {
+                                            key,
+                                            session_id: sess.session_id,
+                                            message: "Canal de escrita do PTY encerrado.".into(),
+                                        }).await;
+                                    }
                                 }
                             }
                         }
@@ -447,8 +472,8 @@ fn pty_stream() -> impl iced::futures::Stream<Item = PtyEvent> {
                             }
                         }
                         PtyCommand::Close { key } => {
-                            if let Some(mut old) = sessions.remove(&key) {
-                                let _ = old.child.kill();
+                            if let Some(old) = sessions.remove(&key) {
+                                close_pty_session(old);
                             }
                         }
                     }
@@ -456,8 +481,17 @@ fn pty_stream() -> impl iced::futures::Stream<Item = PtyEvent> {
             }
         }
 
-        for (_, mut sess) in sessions {
-            let _ = sess.child.kill();
+        for (_, sess) in sessions {
+            let PtySessionHandle {
+                write_tx,
+                master,
+                mut child,
+                ..
+            } = sess;
+            drop(write_tx);
+            drop(master);
+            let _ = child.kill();
+            let _ = child.wait();
         }
     })
 }
@@ -495,10 +529,26 @@ fn spawn_pty_session(
         .master
         .try_clone_reader()
         .map_err(|e| format!("Falha ao clonar leitor PTY: {}", e))?;
-    let writer = pair
+    let mut writer = pair
         .master
         .take_writer()
         .map_err(|e| format!("Falha ao obter escritor PTY: {}", e))?;
+
+    let (write_tx, mut write_rx) = mpsc::channel::<Vec<u8>>(256);
+    let key_write = key.to_string();
+    let ev_tx_write = ev_tx.clone();
+    tokio::task::spawn_blocking(move || {
+        while let Some(data) = write_rx.blocking_recv() {
+            if let Err(e) = writer.write_all(&data).and_then(|()| writer.flush()) {
+                let _ = ev_tx_write.send(PtyEvent::Error {
+                    key: key_write,
+                    session_id,
+                    message: format!("Erro ao escrever no PTY: {}", e),
+                });
+                break;
+            }
+        }
+    });
 
     let key_owned = key.to_string();
     tokio::task::spawn_blocking(move || {
@@ -539,7 +589,7 @@ fn spawn_pty_session(
 
     Ok(PtySessionHandle {
         session_id,
-        writer,
+        write_tx,
         master: pair.master,
         child,
     })

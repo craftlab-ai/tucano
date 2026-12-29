@@ -1070,13 +1070,15 @@ fn mcp_settings_card<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message>
 fn providers_settings_card<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
     let mut list = column![].spacing(6);
     for st in &app.detected_providers {
-        let is_selected = app.active_provider == st.provider;
-        let status_txt = if st.is_installed() {
-            "Instalado"
+        let installed = st.is_installed();
+        let supported = st.provider.execution_supported();
+        let is_selected = supported && app.active_provider == st.provider;
+        let status_txt = st.provider.status_badge(installed);
+        let status_color = if installed && supported {
+            p.ok
         } else {
-            "Não encontrado no PATH"
+            p.muted
         };
-        let status_color = if st.is_installed() { p.ok } else { p.muted };
         let path_hint = st
             .binary_path
             .as_ref()
@@ -1103,7 +1105,7 @@ fn providers_settings_card<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Me
                     .padding([2, 8])
                     .style(chip(p.panel, 6.0)),
             );
-        } else if st.is_installed() {
+        } else if supported && installed {
             row_el = row_el.push(
                 button(text("Selecionar").size(11.5))
                     .padding([4, 9])
@@ -1128,7 +1130,7 @@ fn providers_settings_card<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Me
                         .size(14)
                         .font(MEDIUM)
                         .color(p.text),
-                    text("Detecta CLIs oficiais instaladas no PATH (sem leitura de credenciais internas).")
+                    text("Google Antigravity é o motor de execução ativo via ACP oficial. Outras CLIs no PATH são apenas detectadas (sem leitura de credenciais internas).")
                         .size(12.5)
                         .color(p.muted),
                 ]

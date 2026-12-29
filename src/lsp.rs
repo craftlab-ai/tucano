@@ -10,9 +10,6 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 
-#[cfg(target_os = "windows")]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
 const MAX_LSP_CONTENT_LENGTH: usize = 16 * 1024 * 1024;
 const MAX_LSP_HEADER_LINES: usize = 64;
 const MAX_LSP_HEADER_LINE_BYTES: usize = 8192;
@@ -581,10 +578,9 @@ async fn run_lsp_worker(
         .current_dir(&root)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true);
-    #[cfg(target_os = "windows")]
-    proc_cmd.creation_flags(CREATE_NO_WINDOW);
+    crate::process_host::apply_no_window(&mut proc_cmd);
 
     let mut child = match proc_cmd.spawn() {
         Ok(c) => c,
@@ -597,9 +593,15 @@ async fn run_lsp_worker(
             return;
         }
     };
+    let _job = child.id().and_then(crate::process_host::attach_child_pid);
+    let stderr_ring = child
+        .stderr
+        .take()
+        .map(crate::process_host::spawn_stderr_reader);
 
     let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         let _ = child.kill().await;
+        let _ = child.wait().await;
         return;
     };
     let mut reader = BufReader::new(stdout);
@@ -631,23 +633,56 @@ async fn run_lsp_worker(
 
     if let Err(e) = write_lsp_message(&mut stdin, &init_req).await {
         let _ = child.kill().await;
+        let _ = child.wait().await;
+        let tail = stderr_ring
+            .as_ref()
+            .map(|r| r.snapshot())
+            .unwrap_or_default();
+        let msg = if tail.trim().is_empty() {
+            e
+        } else {
+            format!("{}\n{}", e, tail.trim())
+        };
         let _ = out.send(LspEvent::ServerStatus {
             kind,
             root,
-            status: LspStatus::Error(e),
+            status: LspStatus::Error(msg),
         });
         return;
     }
 
-    run_lsp_loop(kind, root, &mut stdin, &mut reader, &mut cmd_rx, &out).await;
+    let exit_state =
+        run_lsp_loop(kind, root.clone(), &mut stdin, &mut reader, &mut cmd_rx, &out).await;
 
-    if tokio::time::timeout(std::time::Duration::from_millis(200), child.wait())
-        .await
-        .is_err()
-    {
-        let _ = child.kill().await;
-        let _ = child.wait().await;
+    let exit_status = match tokio::time::timeout(std::time::Duration::from_millis(200), child.wait()).await {
+        Ok(Ok(status)) => Some(status),
+        Ok(Err(_)) => None,
+        Err(_) => {
+            let _ = child.kill().await;
+            child.wait().await.ok()
+        }
+    };
+
+    if let LspLoopExit::Disconnected(reason) = exit_state {
+        let tail = stderr_ring
+            .as_ref()
+            .map(|r| r.snapshot())
+            .unwrap_or_default();
+        let mut msg = match exit_status {
+            Some(status) => format!("{} (status: {})", reason, status),
+            None => reason,
+        };
+        if !tail.trim().is_empty() {
+            msg.push('\n');
+            msg.push_str(tail.trim());
+        }
+        let _ = out.send(LspEvent::ServerStatus {
+            kind,
+            root,
+            status: LspStatus::Error(msg),
+        });
     }
+    drop(_job);
 }
 
 async fn graceful_lsp_shutdown<W: AsyncWrite + Unpin, R: AsyncBufRead + Unpin>(
@@ -697,6 +732,12 @@ enum PendingLspReq {
     Rename,
 }
 
+enum LspLoopExit {
+    CleanShutdown,
+    ErrorAlreadyReported,
+    Disconnected(String),
+}
+
 async fn run_lsp_loop<W: AsyncWrite + Unpin, R: AsyncBufRead + Unpin>(
     kind: LspKind,
     root: PathBuf,
@@ -704,7 +745,7 @@ async fn run_lsp_loop<W: AsyncWrite + Unpin, R: AsyncBufRead + Unpin>(
     reader: &mut R,
     cmd_rx: &mut mpsc::UnboundedReceiver<LspCommand>,
     out: &mpsc::UnboundedSender<LspEvent>,
-) {
+) -> LspLoopExit {
     let mut initialized = false;
     let mut pre_init: VecDeque<LspCommand> = VecDeque::new();
     let mut next_id: u64 = 2;
@@ -717,20 +758,20 @@ async fn run_lsp_loop<W: AsyncWrite + Unpin, R: AsyncBufRead + Unpin>(
                     if initialized {
                         graceful_lsp_shutdown(stdin, reader, next_id).await;
                     }
-                    break;
+                    return LspLoopExit::CleanShutdown;
                 };
                 if matches!(c, LspCommand::ShutdownAll) {
                     if initialized {
                         graceful_lsp_shutdown(stdin, reader, next_id).await;
                     }
-                    break;
+                    return LspLoopExit::CleanShutdown;
                 }
                 if !initialized {
                     pre_init.push_back(c);
                     continue;
                 }
-                if send_lsp_command(stdin, c, &mut next_id, &mut pending).await.is_err() {
-                    break;
+                if let Err(e) = send_lsp_command(stdin, c, &mut next_id, &mut pending).await {
+                    return LspLoopExit::Disconnected(e);
                 }
             }
             msg_res = read_lsp_message(reader) => {
@@ -740,7 +781,9 @@ async fn run_lsp_loop<W: AsyncWrite + Unpin, R: AsyncBufRead + Unpin>(
                             if msg.get("method").is_some() {
                                 // Server -> client request: reply gracefully with null so server never blocks.
                                 let resp = json!({ "jsonrpc": "2.0", "id": id, "result": Value::Null });
-                                let _ = write_lsp_message(stdin, &resp).await;
+                                if let Err(e) = write_lsp_message(stdin, &resp).await {
+                                    return LspLoopExit::Disconnected(e);
+                                }
                             } else if id.as_u64() == Some(1) && !initialized {
                                 if let Some(err) = msg.get("error") {
                                     let err_msg = err
@@ -753,22 +796,27 @@ async fn run_lsp_loop<W: AsyncWrite + Unpin, R: AsyncBufRead + Unpin>(
                                         root: root.clone(),
                                         status: LspStatus::Error(err_msg),
                                     });
-                                    break;
+                                    return LspLoopExit::ErrorAlreadyReported;
                                 }
                                 initialized = true;
-                                let _ = write_lsp_message(stdin, &json!({
+                                if let Err(e) = write_lsp_message(stdin, &json!({
                                     "jsonrpc": "2.0",
                                     "method": "initialized",
                                     "params": {}
-                                })).await;
+                                })).await {
+                                    return LspLoopExit::Disconnected(e);
+                                }
                                 let _ = out.send(LspEvent::ServerStatus {
                                     kind,
                                     root: root.clone(),
                                     status: LspStatus::Ready,
                                 });
                                 while let Some(queued) = pre_init.pop_front() {
-                                    if send_lsp_command(stdin, queued, &mut next_id, &mut pending).await.is_err() {
-                                        break;
+                                    if let Err(e) = send_lsp_command(stdin, queued, &mut next_id, &mut pending).await {
+                                        return LspLoopExit::Disconnected(format!(
+                                            "Falha ao drenar comandos iniciais do LSP: {}",
+                                            e
+                                        ));
                                     }
                                 }
                             } else if let Some(req_id) = id.as_u64() {
@@ -813,14 +861,13 @@ async fn run_lsp_loop<W: AsyncWrite + Unpin, R: AsyncBufRead + Unpin>(
                             }
                         }
                     }
-                    Ok(None) => break,
+                    Ok(None) => {
+                        return LspLoopExit::Disconnected(
+                            "Processo LSP encerrou stdout inesperadamente.".into(),
+                        );
+                    }
                     Err(e) => {
-                        let _ = out.send(LspEvent::ServerStatus {
-                            kind,
-                            root: root.clone(),
-                            status: LspStatus::Error(e),
-                        });
-                        break;
+                        return LspLoopExit::Disconnected(e);
                     }
                 }
             }
@@ -1423,6 +1470,84 @@ mod tests {
             other => panic!("unexpected {:?}", other),
         }
         assert!(ev_rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn lsp_pre_init_drain_failure_exits_loop_immediately() {
+        struct FailAfterFirstFlush {
+            flushes: usize,
+        }
+
+        impl AsyncWrite for FailAfterFirstFlush {
+            fn poll_write(
+                self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+                buf: &[u8],
+            ) -> std::task::Poll<std::io::Result<usize>> {
+                if self.flushes >= 1 {
+                    return std::task::Poll::Ready(Err(std::io::Error::new(
+                        std::io::ErrorKind::BrokenPipe,
+                        "pipe fechado",
+                    )));
+                }
+                std::task::Poll::Ready(Ok(buf.len()))
+            }
+
+            fn poll_flush(
+                mut self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<std::io::Result<()>> {
+                self.flushes += 1;
+                std::task::Poll::Ready(Ok(()))
+            }
+
+            fn poll_shutdown(
+                self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<std::io::Result<()>> {
+                std::task::Poll::Ready(Ok(()))
+            }
+        }
+
+        let mut wire = Vec::new();
+        let init_ok = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": { "capabilities": {} }
+        });
+        write_lsp_message(&mut wire, &init_ok).await.unwrap();
+        let mut reader = BufReader::new(std::io::Cursor::new(wire));
+        let mut sink = FailAfterFirstFlush { flushes: 0 };
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+
+        // Queue a DidOpen BEFORE initialize response is read, then verify broken pipe exits immediately.
+        cmd_tx
+            .send(LspCommand::DidOpen {
+                root: PathBuf::from(r"C:\repo"),
+                kind: LspKind::RustAnalyzer,
+                path: PathBuf::from(r"C:\repo\src\main.rs"),
+                language_id: "rust".into(),
+                version: 1,
+                text: "fn main() {}".into(),
+            })
+            .unwrap();
+
+        let exit = run_lsp_loop(
+            LspKind::RustAnalyzer,
+            PathBuf::from(r"C:\repo"),
+            &mut sink,
+            &mut reader,
+            &mut cmd_rx,
+            &ev_tx,
+        )
+        .await;
+
+        assert!(matches!(exit, LspLoopExit::Disconnected(msg) if msg.contains("drenar")));
+        assert!(matches!(
+            ev_rx.try_recv().unwrap(),
+            LspEvent::ServerStatus { status: LspStatus::Ready, .. }
+        ));
     }
 
     #[test]

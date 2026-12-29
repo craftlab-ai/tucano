@@ -42,6 +42,20 @@ impl AgentProvider {
             Self::GeminiCli => "gemini",
         }
     }
+
+    pub fn execution_supported(&self) -> bool {
+        matches!(self, Self::Antigravity)
+    }
+
+    pub fn status_badge(&self, installed: bool) -> &'static str {
+        if !installed {
+            "Não encontrado"
+        } else if self.execution_supported() {
+            "Ativo · ACP oficial"
+        } else {
+            "Detectado · execução em breve"
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,5 +125,30 @@ mod tests {
         let list = detect_installed_providers();
         assert_eq!(list.len(), 4);
         assert_eq!(list[0].provider, AgentProvider::Antigravity);
+    }
+
+    #[test]
+    fn provider_execution_support_and_badges_are_honest() {
+        assert!(AgentProvider::Antigravity.execution_supported());
+        assert!(!AgentProvider::ClaudeCode.execution_supported());
+        assert!(!AgentProvider::Codex.execution_supported());
+        assert!(!AgentProvider::GeminiCli.execution_supported());
+
+        assert_eq!(
+            AgentProvider::Antigravity.status_badge(true),
+            "Ativo · ACP oficial"
+        );
+        assert_eq!(
+            AgentProvider::Antigravity.status_badge(false),
+            "Não encontrado"
+        );
+        assert_eq!(
+            AgentProvider::ClaudeCode.status_badge(true),
+            "Detectado · execução em breve"
+        );
+        assert_eq!(
+            AgentProvider::Codex.status_badge(false),
+            "Não encontrado"
+        );
     }
 }
