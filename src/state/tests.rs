@@ -1986,6 +1986,7 @@ fn official_antigravity_slash_commands_filter_and_dispatch() {
 fn ask_question_bar_survives_turn_finished_and_submits_answers() {
     let td = TestDir::new("ask_q_submit");
     let mut app = test_app(&td.path);
+    app.agy_available = true;
     let (acp_tx, mut acp_rx) = mpsc::unbounded_channel();
     app.acp_tx = Some(acp_tx);
 
@@ -2077,6 +2078,7 @@ fn ask_question_bar_survives_turn_finished_and_submits_answers() {
 fn ask_question_bar_pauses_queue_and_clears_on_manual_prompt_or_escape() {
     let td = TestDir::new("ask_q_queue_esc");
     let mut app = test_app(&td.path);
+    app.agy_available = true;
     let (acp_tx, mut acp_rx) = mpsc::unbounded_channel();
     app.acp_tx = Some(acp_tx);
 

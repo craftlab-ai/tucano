@@ -13,6 +13,13 @@ No momento não há bugs abertos catalogados. Quando um novo problema for identi
 
 ## Bugs Corrigidos & Causa Raiz
 
+### 11. Falha de CI/Release (`v0.12.0`–`v0.14.0`) nos testes `ask_question_bar_*`
+- **Data / Versão:** `2026-12-29` (`v0.14.0`)
+- **Sintoma:** Os workflows `CI` e `Release` no GitHub Actions falharam em `scripts/verify.ps1` com `ask_question_bar_survives_turn_finished_and_submits_answers` e `ask_question_bar_pauses_queue_and_clears_on_manual_prompt_or_escape` falhando, impedindo a publicação de releases após `v0.11.0`.
+- **Causa raiz:** Os dois testes não definiam `app.agy_available = true;`. Em máquinas com `agy` instalado o teste passava, mas no runner `windows-latest` (sem `agy`), `dispatch_prompt_for_conv` retornava cedo em `if !self.agy_available` antes de enviar `AcpCommand::SendPrompt` e limpar `pending_questions`.
+- **Correção & arquivos:** Adicionado `app.agy_available = true;` em ambos os testes em `src/state/tests.rs`.
+- **Prevenção / teste:** Validado com `cargo test ask_question_bar` e novo push da tag `v0.14.0` para disparar o workflow `Release`.
+
 ### 1. Glifos quebrados (tofu `□`) na UI no Windows
 - **Versão / Origem:** `v0.2`
 - **Sintoma:** Ícones em Unicode exótico apareciam como caixas `□` na fonte padrão do Windows.
