@@ -149,7 +149,7 @@ pub fn lsp_rename_input_id() -> text_input::Id {
 enum PersistJob {
     Save {
         path: PathBuf,
-        state: PersistedState,
+        state: Box<PersistedState>,
         dirty: Vec<usize>,
     },
     Delete {
@@ -1565,7 +1565,11 @@ impl TucanoApp {
         #[cfg(not(test))]
         {
             if let Err(PersistJob::Save { path, state, dirty }) =
-                enqueue_persist_job(PersistJob::Save { path, state, dirty })
+                enqueue_persist_job(PersistJob::Save {
+                    path,
+                    state: Box::new(state),
+                    dirty,
+                })
             {
                 if let Err(e) = save_state_incremental(&path, &state, &dirty) {
                     self.composer_notice = Some(format!("Falha ao salvar estado: {}", e));
