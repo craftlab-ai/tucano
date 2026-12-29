@@ -18,7 +18,7 @@ No momento não há bugs abertos catalogados. Quando um novo problema for identi
 - **Sintoma:** Ícones em Unicode exótico apareciam como caixas `□` na fonte padrão do Windows.
 - **Causa raiz:** A fonte de sistema utilizada pelo `iced` no Windows não possui cobertura para símbolos Unicode exóticos.
 - **Correção & arquivos:** Substituídos os glifos proibidos por ícones vetoriais SVG em `src/ui/icons.rs`.
-- **Prevenção / teste:** `scripts/verify.ps1` (etapa `[2/4]`) bloqueia a lista de glifos proibidos em `src/ui/*.rs`.
+- **Prevenção / teste:** `scripts/verify.ps1` (etapa `[2/5]`) bloqueia a lista de glifos proibidos em `src/ui/*.rs`.
 
 ### 2. Bloqueio de UI e ausência de streaming em `agy -p`
 - **Versão / Origem:** `v0.4`
@@ -83,6 +83,90 @@ No momento não há bugs abertos catalogados. Quando um novo problema for identi
 - **Correção & arquivos:** Aplicado `Wrapping::None` + truncamento adaptativo em `src/ui/topbar.rs`; adicionado suporte a CSI `K`, `G` e `2J`/`3J` + `has_output()` em `src/pty.rs`.
 - **Prevenção / teste:** Teste unitário `handles_erase_in_line_and_cursor_horizontal_absolute` em `src/pty.rs` e `scripts/verify.ps1`.
 
+### 11. Panic UTF-8 em comandos `/plan` com texto multibyte
+- **Data / Versão:** `2026-12-28` (Wave 1)
+- **Sintoma:** Enviar prompts iniciados com caracteres multibyte (ex.: `çãé`, `ééé`, `🚀abc`) no fluxo de `/plan` podia causar panic por fatiamento inválido de bytes.
+- **Causa raiz:** `raw_prompt[..5].eq_ignore_ascii_case("/plan")` fatiava a `str` no índice de byte `5` sem validar fronteira de caractere UTF-8 em `src/state/chat.rs`.
+- **Correção & arquivos:** Substituído por checagem segura `raw_prompt.get(..5).is_some_and(...)` e validação ASCII de whitespace no byte seguinte em `src/state/chat.rs`.
+- **Prevenção / teste:** Testes unitários em `src/state/tests.rs` cobrindo prompts PT-BR e emoji em `dispatch_prompt_for_conv`.
+
+### 12. Risco de OOM via CSI `'G'` no Terminal ConPTY
+- **Data / Versão:** `2026-12-28` (Wave 1)
+- **Sintoma:** Uma sequência ANSI maliciosa ou anômala como `\x1b[999999999Gx` podia forçar o crescimento ilimitado de `cur_line` e esgotar memória; sessões encerradas permaneciam no mapa `sessions`.
+- **Causa raiz:** `cursor_col` aceito de CSI `'G'` e o preenchimento de espaços em `put_printable` não tinham limite superior em `src/pty.rs`.
+- **Correção & arquivos:** Adicionado `MAX_COLS = 4096` com clamp de `cursor_col` e do crescimento de `cur_line`, além da remoção de `PtySessionHandle` encerrados em `pty_stream` (`src/pty.rs`).
+- **Prevenção / teste:** Teste unitário em `src/pty.rs` validando que `\x1b[999999999Gx` mantém `cur_line.len() <= MAX_COLS`.
+
+### 13. Risco de OOM/panic por `Content-Length`/headers ilimitados e corrupção UTF-16 no Rename LSP
+- **Data / Versão:** `2026-12-28` (Wave 1)
+- **Sintoma:** Respostas LSP com `Content-Length` gigante ou headers sem limite podiam causar OOM; `WorkspaceEdit`/Rename em linhas com emojis/pares substitutos UTF-16 deslocava edições; `ShutdownAll` matava o servidor sem handshake LSP.
+- **Causa raiz:** `read_lsp_message` alocava buffer diretamente do `Content-Length` sem teto de bytes/linhas; `pos_to_byte` em `apply_lsp_text_edits` contava `.chars()` em vez de unidades UTF-16 (`ch.len_utf16()`); edições sobrepostas não eram validadas (`src/lsp.rs`).
+- **Correção & arquivos:** Imposto `MAX_LSP_CONTENT_LENGTH` (`16 MiB`) + limites de quantidade/tamanho de headers, conversão UTF-16 via `len_utf16()`, validação contra edições sobrepostas, clamp seguro `u32` e envio de `shutdown`+`exit` antes de matar o processo em `src/lsp.rs`.
+- **Prevenção / teste:** Testes unitários em `src/lsp.rs` cobrindo rejeição de `Content-Length` excessivo, Rename em linha com emoji `🦀` e edições sobrepostas.
+
+### 14. OOM pré-autenticação e ausência de CSPRNG/cleanup no servidor RPC local (`control.rs` / `tucano-mcp.rs`)
+- **Data / Versão:** `2026-12-28` (Wave 1)
+- **Sintoma:** Linhas JSON-RPC ilimitadas podiam consumir RAM antes da autenticação; conexões concorrentes não tinham teto; o token de sessão não usava CSPRNG do SO e `control.json` podia sobrar após shutdown.
+- **Causa raiz:** Uso de `BufReader::lines()` / `stdin.lock().lines()` sem limite, sem `Semaphore`/timeout de ociosidade, escrita não isolada de `control.json` e ausência de guarda `Drop` em `src/control.rs` e `src/bin/tucano-mcp.rs`.
+- **Correção & arquivos:** Introduzido leitor limitado (`MAX_RPC_LINE = 1 MiB`), `Semaphore` (`16` conexões), canal limitado, timeout de ociosidade (`30s`), geração de token via `BCryptGenRandom` (Windows) / `/dev/urandom` (Unix), temp file `control.<pid>.tmp` e remoção segura de `control.json` no `Drop` (`src/control.rs`, `src/bin/tucano-mcp.rs`).
+- **Prevenção / teste:** Testes unitários cobrindo rejeição de linhas RPC acima de `MAX_RPC_LINE`.
+
+### 15. Frames WebSocket CDP fragmentados descartados, máscara fixa e `user_data_dir`/Chromium órfãos
+- **Data / Versão:** `2026-12-28` (Wave 1)
+- **Sintoma:** Capturas CDP grandes fragmentadas (`FIN=0` + `opcode 0x0`) eram perdidas; `encode_ws_text_frame` reutilizava máscara fixa; timeouts de rede podiam travar; `mylocalhost.com` era classificado como HTTP local; diretórios temporários/processos Chromium ficavam órfãos.
+- **Causa raiz:** Leitor WebSocket em `src/browser.rs` ignorava continuação/Ping-Pong e não validava `MAX_WS_FRAME_BYTES`/`HTTP/1.1 101`; faltava `Drop` guard para `user_data_dir`, `wait()` após `kill()` e espera real por `Page.loadEventFired`.
+- **Correção & arquivos:** Adicionado `MAX_WS_FRAME_BYTES` (`32 MiB`), remontagem de frames fragmentados, resposta `Ping`/`Pong`, máscara aleatória por frame (RFC 6455), timeouts de `5s`, validação estrita de `HTTP/1.1 101`, `flush()`, `Drop` guard + `wait()`, espera por `Page.loadEventFired` (com fallback) e correção de `normalize_url` em `src/browser.rs`.
+- **Prevenção / teste:** Testes unitários em `src/browser.rs` cobrindo frame fragmentado, rejeição > `MAX_WS_FRAME_BYTES` e `normalize_url("mylocalhost.com")`.
+
+### 16. Ausência de tree-kill (Job Objects) e `kill_on_drop` no ACP + corrida ao remover worktree
+- **Data / Versão:** `2026-12-28` (Wave 2)
+- **Sintoma:** Processos filhos spawnados por ACP/LSP/PTY/navegador podiam permanecer vivos após fechamento ou cancelamento; remover um worktree enquanto subprocessos ainda mantinham handles abertos causava falhas/corrida.
+- **Causa raiz:** Subprocessos não eram associados a um Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), faltava `kill_on_drop(true)` nos comandos do `src/acp.rs` e teardown ordenado antes de remover worktrees em `src/worktree.rs`.
+- **Correção & arquivos:** Criado `src/process_host.rs` (Job Objects Windows, helper `CREATE_NO_WINDOW` e ring buffer de stderr); aplicado `kill_on_drop(true)` e ciclo endurecido em `src/acp.rs`; integrados hooks de `ProcessGuard` em `src/lsp.rs`, `src/pty.rs` e `src/browser.rs`; endurecido ciclo de remoção/reconciliação em `src/worktree.rs`.
+- **Prevenção / teste:** Linkagem validada sob `+crt-static` e testes unitários em `src/process_host.rs`, `src/acp.rs` e `src/worktree.rs`.
+
+### 17. Risco de perda do `state.json` sem `.bak` pré-escrita e segredos MCP em texto claro
+- **Data / Versão:** `2026-12-28` (Wave 1)
+- **Sintoma:** Uma falha no meio da substituição de `state.json` ou corrupção do arquivo podia descartar o estado salvo sem cópia íntegra anterior; `env` e `headers` de servidores MCP eram gravados em texto claro.
+- **Causa raiz:** `src/storage.rs` não gerava backup `state.json.bak` antes da troca nem usava temp file único por PID/timestamp, e `load_or_backup_state` não tentava o `.bak` antes de cair em estado vazio; `src/mcp.rs` persistia valores sensíveis sem criptografia do SO.
+- **Correção & arquivos:** Backup pré-escrita para `state.json.bak`, temp file único (`<state>.<pid>.<nanos>.tmp`), fallback automático de leitura para `.bak` e aviso de status em erro de escrita (`src/storage.rs`, `src/state/helpers.rs`, `src/state/mod.rs`); proteção nativa Windows DPAPI (`dpapi:<base64>`) para `env`/`headers` MCP com leitura retrocompatível de plaintext e resiliência se a descriptografia falhar (`src/mcp.rs`).
+- **Prevenção / teste:** Testes unitários de `.bak`, recuperação `.corrupt`, roundtrip DPAPI e migração de plaintext em `src/storage.rs`, `src/mcp.rs` e `src/state/tests.rs`.
+
+### 18. Sequestro do compositor por Cron/RPC e `open_file` sem restrição de workspace
+- **Data / Versão:** `2026-12-28` (Wave 1)
+- **Sintoma:** Disparar uma tarefa agendada (Cron) ou o RPC `send_prompt` sobrescrevia rascunho/anexos do usuário no compositor; `open_project` não persistia imediatamente e `open_file` via RPC permitia abrir qualquer caminho do disco.
+- **Causa raiz:** `trigger_scheduled_task` (`src/state/mod.rs`) e `"send_prompt"` (`src/state/control.rs`) escreviam em `composer_input`/`composer_images`/`composer_mentions`; `"open_file"` não canonicalizava nem checava pertencimento a um projeto/worktree registrado.
+- **Correção & arquivos:** Despacho direto para a conversa-alvo sem tocar no compositor global, aplicação de `task.mode` sem clobber, persistência única e `last_status = "Disparado"` somente se o envio iniciar; `persist_state()` em `"open_project"` e validação canonicalizada de raiz de workspace em `"open_file"` (`src/state/mod.rs`, `src/state/control.rs`).
+- **Prevenção / teste:** Testes unitários em `src/state/tests.rs` cobrindo preservação do compositor em Cron/RPC e rejeição de `open_file` fora do workspace.
+
+### 19. Divergência `/MD` vs. `/MT` em `scripts/verify.ps1`, omissão de `tucano-mcp.exe` no Release e `expect` em `main.rs`
+- **Data / Versão:** `2026-12-28` (Wave 1)
+- **Sintoma:** `verify.ps1` rodava testes/build com CRT dinâmico (`/MD`) enquanto o release usava CRT estático (`/MT`); o workflow de release omitia `tucano-mcp.exe` e seus hashes; `cargo run` era ambíguo com 2 binários; `src/main.rs` dava panic via `expect` se o runtime Tokio falhasse.
+- **Causa raiz:** `$env:RUSTFLAGS = "-D warnings"` sobrescrevia totalmente o `target-feature=+crt-static` de `.cargo/config.toml`; `.github/workflows/release.yml` publicava apenas `tucano.exe`; faltavam `default-run = "tucano"` e feature explícita `"rt-multi-thread"` em `Cargo.toml`.
+- **Correção & arquivos:** `scripts/verify.ps1` passou a usar `CARGO_ENCODED_RUSTFLAGS` preservando `+crt-static` com `-D warnings` (e agora executa `clippy -D warnings` na etapa `[5/5]`); `Cargo.toml`, `.github/workflows/ci.yml`, `.github/workflows/release.yml` e `src/main.rs` atualizados (`tucano-mcp.exe` + SHA-256 no release, `default-run`, erro limpo com código `1` no `main.rs`).
+- **Prevenção / teste:** Execução completa de `scripts/verify.ps1` validando `+crt-static` + `-D warnings` + `clippy`.
+
+### 20. Parser Cron (`a/n`, DOM+DOW `OR`, ano bissexto `29/02`) e `;` corrompido em `mcp.rs::parse_kv_lines`
+- **Data / Versão:** `2026-12-28` (Wave 1)
+- **Sintoma:** Expressões Cron como `5/15`, restrição simultânea de DOM e DOW e `0 0 29 2 *` calculavam próximas execuções erradas ou falhavam; valores MCP contendo `;` (como `Cookie: a=1; b=2` ou `PATH`) eram quebrados ao parsear; URLs sem host ou com `\r`/`\n` passavam na validação.
+- **Causa raiz:** `parse_field` em `src/scheduler.rs` não suportava `a/n`, `matches_naive` aplicava `&&` em vez de `||` (padrão POSIX/Vixie) quando DOM e DOW são ambos restritos e o horizonte era de `366` dias; `parse_kv_lines`/`format_kv_lines` em `src/mcp.rs` dividiam por `;` em vez de quebras de linha.
+- **Correção & arquivos:** Suporte a `a/n`, semântica `dom_ok || dow_ok` e horizonte de `4 * 366` dias em `src/scheduler.rs`; separação por newline preservando `;` e validação reforçada contra `\r`/`\n`/URLs sem host em `src/mcp.rs`.
+- **Prevenção / teste:** Testes unitários em `src/scheduler.rs` (`5/15`, DOM+DOW `OR`, `0 0 29 2 *`) e em `src/mcp.rs` (preservação de `;`).
+
+### 21. Permissões/perguntas órfãs roteadas à conversa ativa, leaks de abas PTY/LSP e `New`/`Fork` presos ao worktree anterior
+- **Data / Versão:** `2026-12-28` (Wave 2)
+- **Sintoma:** Eventos ACP de permissão/pergunta sem conversa válida podiam vazar para a conversa ativa; fechar/remover worktree deixava abas PTY `cwd#*` e diagnósticos LSP órfãos; ações `New`/`Fork` podiam continuar apontando para o worktree anterior.
+- **Causa raiz:** Roteamento permissivo em `src/state/acp_handlers.rs` e ausência de limpeza acoplada de abas PTY/diagnósticos LSP e refresh unificado de contexto em `src/state/mod.rs` / `src/state/editor.rs`.
+- **Correção & arquivos:** Isolados eventos ACP órfãos, adicionado teardown completo de abas PTY/diagnósticos LSP ao remover worktree, unificado o refresh de `New`/`Fork` e reforçado timeout de cancelamento (`src/state/acp_handlers.rs`, `src/state/editor.rs`, `src/state/mod.rs`).
+- **Prevenção / teste:** Novos testes unitários de ciclo de vida em `src/state/tests.rs`.
+
+### 22. Re-parse de Markdown por frame, `editor_find_matches()` em `view()`, clone duplo `visible_lines()` no PTY, atalhos globais sem popup e corrida `select!` em teste LSP
+- **Data / Versão:** `2026-12-28` (Wave 3)
+- **Sintoma:** Ticks de animação (`ActivityPulseTick`) e digitação re-parseavam todo o Markdown de cada mensagem e recalculavam `editor_find_matches()` em `view()`; o Terminal clonava `VecDeque` completo duas vezes por frame via `visible_lines()`; `Tab`/`ArrowUp`/`ArrowDown` eram interceptados globalmente mesmo sem popup aberto; `lsp_pre_init_drain_failure_exits_loop_immediately` falhava intermitentemente.
+- **Causa raiz:** Ausência de cache AST no Markdown, falta de cache para matches de busca e de slice emprestado `tail_lines()` no PTY, subscrição de teclado sem escopo de popup e corrida de `tokio::select!` entre `Cursor` em memória (pronto imediatamente) e `cmd_rx` (`DidOpen`) no teste de `src/lsp.rs`.
+- **Correção & arquivos:** Cache thread-local `MD_CACHE` (`MD_CACHE_CAP = 256`) em `src/ui/markdown.rs`; `editor_find_matches_cached()` em `src/state/editor.rs` e `src/ui/editor.rs`; `tail_lines(limit)` em `src/pty.rs` e `src/ui/artifact_pane.rs`; interceptação de `Tab`/`ArrowUp`/`ArrowDown` restrita a popups abertos + IDs de foco automático (`quick_open_input_id`, `editor_find_input_id`, `lsp_rename_input_id`) em `src/state/mod.rs`, `src/ui/mod.rs`, `src/ui/editor.rs`; `DelayedReader` determinístico em `src/lsp.rs`; e remoção de todos os warnings de `clippy` (incluindo `Box<PersistedState>` em `PersistJob`).
+- **Prevenção / teste:** Teste `lsp_pre_init_drain_failure_exits_loop_immediately` aprovado **5/5** vezes; cache Markdown coberto por teste de teto `MD_CACHE_CAP`; `cargo clippy --all-targets -- -D warnings` com **0 warnings**.
+
 ---
 
 ## Armadilhas Técnicas (Pitfalls) — Não Regredir
@@ -94,7 +178,12 @@ No momento não há bugs abertos catalogados. Quando um novo problema for identi
 - **Binário MCP stdio (`src/bin/tucano-mcp.rs`):** manter `tucano-mcp` como binário console separado (sem `windows_subsystem = "windows"`) para garantir stdin/stdout confiáveis no Windows, usando `std::io::{stdin, stdout}` (o `tokio` do projeto não ativa `io-std`) e comunicando-se com a janela aberta via `127.0.0.1` + token por sessão gravado em `%APPDATA%\Tucano\control.json`.
 - **Testes de UI com escrita em disco (`src/state.rs`):** ao testar fluxos que gravam arquivos em `active_cwd()` (como criação de skills em `.agents/skills/...`), sempre apontar `app.projects[0].path` e `app.current_dir` para o `TestDir` temporário para não gravar no repositório real.
 - **`ask_question` no `agy acp --stdio`:** o servidor emite `ask_question` via `session/update` (`tool_call` + `tool_call_update` com `rawInput.questions`/`args.questions`), envia fallback Markdown `- [1] ...` em `agent_message_chunk` e encerra imediatamente o turno com `stopReason: "end_turn"` (não usa `session/request_permission`). Portanto, `AcpEvent::TurnFinished` em `src/state/acp_handlers.rs` **não** deve limpar `rt.pending_questions` em `end_turn` (limpar apenas em erro/cancelamento) e deve pausar o despacho automático de `rt.queued_prompts` enquanto `rt.pending_questions.is_some()`.
-- **Build sem warnings:** `scripts/verify.ps1` executa `cargo test` e `cargo build` com `RUSTFLAGS="-D warnings"`. Qualquer warning novo quebra a verificação.
+- **Build sem warnings:** `scripts/verify.ps1` executa `cargo test`, `cargo build` e `cargo clippy --all-targets -- -D warnings` (`[5/5]`) usando `CARGO_ENCODED_RUSTFLAGS` com `-D warnings` (preservando `+crt-static` no MSVC). Qualquer warning novo quebra a verificação.
+- **`CARGO_ENCODED_RUSTFLAGS` preservando `+crt-static`:** nunca definir `$env:RUSTFLAGS = "-D warnings"` em scripts Windows/MSVC, pois isso sobrescreve `.cargo/config.toml` e troca silenciosamente `/MT` por `/MD`. Sempre combinar flags via `CARGO_ENCODED_RUSTFLAGS` separadas por `0x1f` (`-C`, `target-feature=+crt-static`, `-D`, `warnings`).
+- **DPAPI (`dpapi:<base64>` via `crypt32.dll` + migração plaintext):** em `src/mcp.rs`, valores sensíveis de `env`/`headers` são criptografados com `CryptProtectData` e prefixo `dpapi:`. Ao carregar, valores sem prefixo permanecem legíveis (migração transparente no próximo save) e falhas de descriptografia (ex.: outro perfil Windows) não devem abortar o carregamento do `state.json`.
+- **Windows Job Objects (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`):** `src/process_host.rs` associa subprocessos a um Job Object para garantir tree-kill determinístico no Windows mesmo com processos filhos netos (e linka `kernel32.dll` normalmente sob `+crt-static`).
+- **JSONL incremental (`<state_dir>/conversations/<id>.jsonl` com `storage_mode: "jsonl"`):** `src/storage.rs` mantém o `state.json` enxuto gravando o histórico de mensagens e `WorkLog` por conversa em JSONL incremental. Preservar sempre a migração automática do formato legado `v2` (mensagens inline) e `v0.6`.
+- **`DelayedReader` para testes determinísticos de `select!`:** ao testar corrida entre um `Cursor` em memória e um canal `mpsc` pré-populado dentro de `tokio::select!`, envolva o `Cursor` em um `AsyncRead` que devolve `Poll::Pending` uma vez (`wake_by_ref()`) para garantir ordem determinística sem `sleep` nem flakiness (padrão usado em `src/lsp.rs`).
 - **`debug.log`:** processos de navegador (ex.: `dns_config_service_win.cc`) podem gerar `debug.log` na raiz; mantê-lo listado no `.gitignore` para não sujar commits.
 
 ---
