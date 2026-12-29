@@ -1,5 +1,6 @@
 //! Local JSON persistence for Tucano state using pure `serde_json` (no derive dependency).
 
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -8,6 +9,24 @@ use serde_json::{json, Value};
 
 use crate::mcp::{server_from_storage_json, server_to_storage_json, McpServerConfig};
 use crate::scheduler::{task_from_storage_json, task_to_storage_json, ScheduledTask};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersistedWorkStep {
+    pub verb: String,
+    pub badge: Option<String>,
+    pub target: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PersistedWorkLog {
+    pub seconds: f32,
+    pub steps: Vec<PersistedWorkStep>,
+    pub tool_ids: Vec<String>,
+    pub thought: String,
+    pub expanded: bool,
+    pub tokens: Option<u64>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PersistedMessage {
@@ -77,16 +96,158 @@ pub fn default_state_path() -> PathBuf {
     PathBuf::from("state.json")
 }
 
+pub fn conversations_dir(state_path: &Path) -> PathBuf {
+    match state_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        Some(parent) => parent.join("conversations"),
+        None => PathBuf::from("conversations"),
+    }
+}
+
+fn conversation_jsonl_path(state_path: &Path, conv_id: usize) -> PathBuf {
+    conversations_dir(state_path).join(format!("{}.jsonl", conv_id))
+}
+
 pub fn save_state_to(path: &Path, state: &PersistedState) -> Result<(), String> {
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Falha ao criar diretório de estado '{}': {}", parent.display(), e))?;
+    write_state_json_atomic(path, state, false)
+}
+
+pub fn save_state_incremental(
+    state_path: &Path,
+    state: &PersistedState,
+    dirty_conv_ids: &[usize],
+) -> Result<(), String> {
+    let write_all = dirty_conv_ids.is_empty();
+    for conv in &state.conversations {
+        let target = conversation_jsonl_path(state_path, conv.id);
+        if write_all || dirty_conv_ids.contains(&conv.id) || !target.exists() {
+            save_conversation_jsonl(state_path, conv.id, &conv.messages)?;
+        }
+    }
+    write_state_json_atomic(state_path, state, true)
+}
+
+pub fn save_conversation_jsonl(
+    state_path: &Path,
+    conv_id: usize,
+    messages: &[PersistedMessage],
+) -> Result<(), String> {
+    save_conversation_jsonl_with_work(state_path, conv_id, messages, &[])
+}
+
+pub fn save_conversation_jsonl_with_work(
+    state_path: &Path,
+    conv_id: usize,
+    messages: &[PersistedMessage],
+    work_logs: &[(usize, PersistedWorkLog)],
+) -> Result<(), String> {
+    let mut work_map: HashMap<usize, &PersistedWorkLog> = HashMap::with_capacity(work_logs.len());
+    for (idx, work) in work_logs {
+        work_map.insert(*idx, work);
     }
 
-    let payload = serde_json::to_string_pretty(&state_to_json(state))
-        .map_err(|e| format!("Falha ao serializar estado: {}", e))?;
-    let bytes = payload.as_bytes();
+    let mut payload = String::new();
+    for (idx, msg) in messages.iter().enumerate() {
+        let mut entry = json!({
+            "role": msg.role,
+            "mode": msg.mode,
+            "text": msg.text,
+            "created": msg.created,
+        });
+        if let Some(work) = work_map.get(&idx) {
+            if let Some(obj) = entry.as_object_mut() {
+                obj.insert("work".into(), work_log_to_json(work));
+            }
+        }
+        let line = serde_json::to_string(&entry).map_err(|e| {
+            format!(
+                "Falha ao serializar mensagem {} da conversa {}: {}",
+                idx, conv_id, e
+            )
+        })?;
+        payload.push_str(&line);
+        payload.push('\n');
+    }
 
+    let target = conversation_jsonl_path(state_path, conv_id);
+    write_file_atomic(&target, payload.as_bytes())
+}
+
+pub fn load_conversation_jsonl(
+    state_path: &Path,
+    conv_id: usize,
+) -> Result<Option<Vec<PersistedMessage>>, String> {
+    load_conversation_jsonl_with_work(state_path, conv_id)
+        .map(|opt| opt.map(|entries| entries.into_iter().map(|(msg, _)| msg).collect()))
+}
+
+pub fn load_conversation_jsonl_with_work(
+    state_path: &Path,
+    conv_id: usize,
+) -> Result<Option<Vec<(PersistedMessage, Option<PersistedWorkLog>)>>, String> {
+    let target = conversation_jsonl_path(state_path, conv_id);
+    if !target.exists() {
+        return Ok(None);
+    }
+    let raw = fs::read_to_string(&target).map_err(|e| {
+        format!(
+            "Falha ao ler histórico JSONL da conversa {} em '{}': {}",
+            conv_id,
+            target.display(),
+            e
+        )
+    })?;
+    let mut entries = Vec::new();
+    for (line_idx, raw_line) in raw.lines().enumerate() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let value: Value = serde_json::from_str(line).map_err(|e| {
+            format!(
+                "Linha {} inválida no JSONL '{}': {}",
+                line_idx + 1,
+                target.display(),
+                e
+            )
+        })?;
+        let obj = value.as_object().ok_or_else(|| {
+            format!(
+                "Linha {} deve ser um objeto JSON em '{}'.",
+                line_idx + 1,
+                target.display()
+            )
+        })?;
+        let msg = PersistedMessage {
+            role: req_string(obj, "role")?,
+            mode: req_string(obj, "mode")?,
+            text: req_string(obj, "text")?,
+            created: req_string(obj, "created")?,
+        };
+        let work = match obj.get("work") {
+            None | Some(Value::Null) => None,
+            Some(w) => Some(work_log_from_json(w, line_idx, &target)?),
+        };
+        entries.push((msg, work));
+    }
+    Ok(Some(entries))
+}
+
+pub fn delete_conversation_jsonl(state_path: &Path, conv_id: usize) {
+    let target = conversation_jsonl_path(state_path, conv_id);
+    let _ = fs::remove_file(target);
+}
+
+pub fn load_state_with_jsonl(state_path: &Path) -> Result<PersistedState, String> {
+    let mut state = load_state_from(state_path)?;
+    for conv in &mut state.conversations {
+        if let Some(messages) = load_conversation_jsonl(state_path, conv.id)? {
+            conv.messages = messages;
+        }
+    }
+    Ok(state)
+}
+
+fn unique_temp_path(path: &Path) -> PathBuf {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -96,14 +257,30 @@ pub fn save_state_to(path: &Path, state: &PersistedState) -> Result<(), String> 
         .and_then(|n| n.to_str())
         .unwrap_or("state.json");
     let tmp_name = format!("{}.{}.{}.tmp", base_name, std::process::id(), nanos);
-    let tmp_path = match path.parent().filter(|p| !p.as_os_str().is_empty()) {
+    match path.parent().filter(|p| !p.as_os_str().is_empty()) {
         Some(parent) => parent.join(tmp_name),
         None => PathBuf::from(tmp_name),
-    };
+    }
+}
 
+fn write_bytes_to_temp(path: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(|e| {
+            format!(
+                "Falha ao criar diretório de estado '{}': {}",
+                parent.display(),
+                e
+            )
+        })?;
+    }
+    let tmp_path = unique_temp_path(path);
     {
         let mut file = File::create(&tmp_path).map_err(|e| {
-            format!("Falha ao criar arquivo temporário '{}': {}", tmp_path.display(), e)
+            format!(
+                "Falha ao criar arquivo temporário '{}': {}",
+                tmp_path.display(),
+                e
+            )
         })?;
         if let Err(e) = file.write_all(bytes).and_then(|()| file.flush()) {
             let _ = fs::remove_file(&tmp_path);
@@ -115,6 +292,18 @@ pub fn save_state_to(path: &Path, state: &PersistedState) -> Result<(), String> 
         }
         let _ = file.sync_all();
     }
+    Ok(tmp_path)
+}
+
+fn write_state_json_atomic(
+    path: &Path,
+    state: &PersistedState,
+    jsonl_mode: bool,
+) -> Result<(), String> {
+    let payload = serde_json::to_string_pretty(&state_to_json_with_mode(state, jsonl_mode))
+        .map_err(|e| format!("Falha ao serializar estado: {}", e))?;
+    let bytes = payload.as_bytes();
+    let tmp_path = write_bytes_to_temp(path, bytes)?;
 
     let mut bak_os = path.as_os_str().to_os_string();
     bak_os.push(".bak");
@@ -162,6 +351,190 @@ pub fn save_state_to(path: &Path, state: &PersistedState) -> Result<(), String> 
     write_res
 }
 
+fn write_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let tmp_path = write_bytes_to_temp(path, bytes)?;
+
+    if fs::rename(&tmp_path, path).is_ok() {
+        return Ok(());
+    }
+
+    // Windows replace fallback using a transient backup file to avoid losing existing history.
+    if path.exists() {
+        let mut bak_os = path.as_os_str().to_os_string();
+        bak_os.push(".bak");
+        let bak_path = PathBuf::from(bak_os);
+        let backup_ok = fs::copy(path, &bak_path).is_ok();
+        if !backup_ok {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!(
+                "Falha ao criar backup temporário antes de substituir '{}'.",
+                path.display()
+            ));
+        }
+        if let Err(e) = fs::remove_file(path) {
+            let _ = fs::remove_file(&bak_path);
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!(
+                "Falha ao substituir '{}' (arquivo em uso?): {}",
+                path.display(),
+                e
+            ));
+        }
+        if fs::rename(&tmp_path, path).is_ok() {
+            let _ = fs::remove_file(&bak_path);
+            return Ok(());
+        }
+        let _ = fs::copy(&bak_path, path);
+        let _ = fs::remove_file(&bak_path);
+    }
+
+    let write_res = fs::write(path, bytes)
+        .map_err(|e| format!("Falha ao gravar arquivo '{}': {}", path.display(), e));
+    let _ = fs::remove_file(&tmp_path);
+    write_res
+}
+
+fn work_log_to_json(work: &PersistedWorkLog) -> Value {
+    let steps: Vec<Value> = work
+        .steps
+        .iter()
+        .map(|s| {
+            json!({
+                "verb": s.verb,
+                "badge": s.badge,
+                "target": s.target,
+                "detail": s.detail,
+            })
+        })
+        .collect();
+    let seconds = if work.seconds.is_finite() {
+        work.seconds as f64
+    } else {
+        0.0
+    };
+    json!({
+        "seconds": seconds,
+        "steps": steps,
+        "tool_ids": work.tool_ids,
+        "thought": work.thought,
+        "expanded": work.expanded,
+        "tokens": work.tokens,
+    })
+}
+
+fn work_log_from_json(
+    value: &Value,
+    line_idx: usize,
+    path: &Path,
+) -> Result<PersistedWorkLog, String> {
+    let obj = value.as_object().ok_or_else(|| {
+        format!(
+            "Campo 'work' deve ser um objeto na linha {} de '{}'.",
+            line_idx + 1,
+            path.display()
+        )
+    })?;
+    let seconds = match obj.get("seconds") {
+        None | Some(Value::Null) => 0.0,
+        Some(Value::Number(n)) => n.as_f64().map(|v| v as f32).ok_or_else(|| {
+            format!(
+                "Campo 'work.seconds' inválido na linha {} de '{}'.",
+                line_idx + 1,
+                path.display()
+            )
+        })?,
+        Some(_) => {
+            return Err(format!(
+                "Campo 'work.seconds' deve ser número na linha {} de '{}'.",
+                line_idx + 1,
+                path.display()
+            ));
+        }
+    };
+    let mut steps = Vec::new();
+    match obj.get("steps") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(arr)) => {
+            steps.reserve(arr.len());
+            for (step_idx, item) in arr.iter().enumerate() {
+                let s = item.as_object().ok_or_else(|| {
+                    format!(
+                        "Item 'work.steps[{}]' deve ser objeto na linha {} de '{}'.",
+                        step_idx,
+                        line_idx + 1,
+                        path.display()
+                    )
+                })?;
+                steps.push(PersistedWorkStep {
+                    verb: req_string(s, "verb")?,
+                    badge: opt_string(s, "badge")?,
+                    target: req_string(s, "target")?,
+                    detail: req_string(s, "detail")?,
+                });
+            }
+        }
+        Some(_) => {
+            return Err(format!(
+                "Campo 'work.steps' deve ser array na linha {} de '{}'.",
+                line_idx + 1,
+                path.display()
+            ));
+        }
+    }
+    let mut tool_ids = Vec::new();
+    match obj.get("tool_ids") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(arr)) => {
+            tool_ids.reserve(arr.len());
+            for (t_idx, item) in arr.iter().enumerate() {
+                let id = item.as_str().ok_or_else(|| {
+                    format!(
+                        "Item 'work.tool_ids[{}]' deve ser string na linha {} de '{}'.",
+                        t_idx,
+                        line_idx + 1,
+                        path.display()
+                    )
+                })?;
+                tool_ids.push(id.to_string());
+            }
+        }
+        Some(_) => {
+            return Err(format!(
+                "Campo 'work.tool_ids' deve ser array na linha {} de '{}'.",
+                line_idx + 1,
+                path.display()
+            ));
+        }
+    }
+    let thought = opt_string(obj, "thought")?.unwrap_or_default();
+    let expanded = opt_bool(obj, "expanded", false)?;
+    let tokens = match obj.get("tokens") {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(n)) => Some(n.as_u64().ok_or_else(|| {
+            format!(
+                "Campo 'work.tokens' deve ser inteiro positivo na linha {} de '{}'.",
+                line_idx + 1,
+                path.display()
+            )
+        })?),
+        Some(_) => {
+            return Err(format!(
+                "Campo 'work.tokens' deve ser inteiro ou null na linha {} de '{}'.",
+                line_idx + 1,
+                path.display()
+            ));
+        }
+    };
+    Ok(PersistedWorkLog {
+        seconds,
+        steps,
+        tool_ids,
+        thought,
+        expanded,
+        tokens,
+    })
+}
+
 pub fn load_state_from(path: &Path) -> Result<PersistedState, String> {
     let raw = fs::read_to_string(path)
         .map_err(|e| format!("Falha ao ler estado de '{}': {}", path.display(), e))?;
@@ -170,7 +543,7 @@ pub fn load_state_from(path: &Path) -> Result<PersistedState, String> {
     state_from_json(&value)
 }
 
-fn state_to_json(state: &PersistedState) -> Value {
+fn state_to_json_with_mode(state: &PersistedState, jsonl_mode: bool) -> Value {
     let projects: Vec<Value> = state
         .projects
         .iter()
@@ -188,18 +561,21 @@ fn state_to_json(state: &PersistedState) -> Value {
         .conversations
         .iter()
         .map(|c| {
-            let messages: Vec<Value> = c
-                .messages
-                .iter()
-                .map(|m| {
-                    json!({
-                        "role": m.role,
-                        "mode": m.mode,
-                        "text": m.text,
-                        "created": m.created,
+            let messages: Vec<Value> = if jsonl_mode {
+                Vec::new()
+            } else {
+                c.messages
+                    .iter()
+                    .map(|m| {
+                        json!({
+                            "role": m.role,
+                            "mode": m.mode,
+                            "text": m.text,
+                            "created": m.created,
+                        })
                     })
-                })
-                .collect();
+                    .collect()
+            };
             json!({
                 "id": c.id,
                 "project_id": c.project_id,
@@ -226,7 +602,7 @@ fn state_to_json(state: &PersistedState) -> Value {
         .map(task_to_storage_json)
         .collect();
 
-    json!({
+    let mut root = json!({
         "version": state.version,
         "theme_mode": state.theme_mode,
         "mode": state.mode,
@@ -240,7 +616,13 @@ fn state_to_json(state: &PersistedState) -> Value {
         "active_project_id": state.active_project_id,
         "conversations": conversations,
         "active_conversation_id": state.active_conversation_id,
-    })
+    });
+    if jsonl_mode {
+        if let Some(obj) = root.as_object_mut() {
+            obj.insert("storage_mode".into(), json!("jsonl"));
+        }
+    }
+    root
 }
 
 fn state_from_json(value: &Value) -> Result<PersistedState, String> {
@@ -706,6 +1088,299 @@ mod tests {
             load_state_from(&too_large).expect("load large").panel_width,
             MAX_PANEL_WIDTH
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn sample_state_with_two_conversations() -> PersistedState {
+        PersistedState {
+            version: 2,
+            theme_mode: "dark".into(),
+            mode: "auto".into(),
+            selected_family_name: None,
+            selected_effort: None,
+            lsp_enabled: true,
+            panel_width: DEFAULT_PANEL_WIDTH,
+            mcp_servers: Vec::new(),
+            scheduled_tasks: Vec::new(),
+            projects: vec![PersistedProject {
+                id: 1,
+                name: "Tucano".into(),
+                path: "C:\\proj\\Tucano".into(),
+                expanded: true,
+            }],
+            active_project_id: 1,
+            conversations: vec![
+                PersistedConversation {
+                    id: 1,
+                    project_id: 1,
+                    agy_conversation_id: None,
+                    worktree_path: None,
+                    worktree_branch: None,
+                    title: "Primeira".into(),
+                    created: "2026-12-28T10:00:00Z".into(),
+                    updated_at: Some(1_766_900_000),
+                    pinned: false,
+                    messages: vec![
+                        PersistedMessage {
+                            role: "user".into(),
+                            mode: "auto".into(),
+                            text: "Olá\nsegunda linha".into(),
+                            created: "2026-12-28T10:00:01Z".into(),
+                        },
+                        PersistedMessage {
+                            role: "agent".into(),
+                            mode: "auto".into(),
+                            text: "Resposta da conversa 1.".into(),
+                            created: "2026-12-28T10:00:02Z".into(),
+                        },
+                    ],
+                },
+                PersistedConversation {
+                    id: 2,
+                    project_id: 1,
+                    agy_conversation_id: None,
+                    worktree_path: None,
+                    worktree_branch: None,
+                    title: "Segunda".into(),
+                    created: "2026-12-28T10:05:00Z".into(),
+                    updated_at: Some(1_766_900_300),
+                    pinned: true,
+                    messages: vec![PersistedMessage {
+                        role: "user".into(),
+                        mode: "plan".into(),
+                        text: "Planejar refatoração.".into(),
+                        created: "2026-12-28T10:05:01Z".into(),
+                    }],
+                },
+            ],
+            active_conversation_id: 1,
+        }
+    }
+
+    #[test]
+    fn migrates_legacy_v2_state_to_jsonl_and_restores_all_messages() {
+        let dir = unique_temp_dir("jsonl_migrate");
+        let path = dir.join("state.json");
+        let original = sample_state_with_two_conversations();
+
+        // Start from legacy v2 inline state.json (no conversations/ directory yet).
+        save_state_to(&path, &original).expect("save legacy v2");
+        assert!(!conversations_dir(&path).exists());
+
+        // Fallback load before migration reads inline messages cleanly.
+        let before = load_state_with_jsonl(&path).expect("load legacy inline via jsonl loader");
+        assert_eq!(before, original);
+
+        // Passing empty dirty_conv_ids migrates every conversation to <id>.jsonl.
+        save_state_incremental(&path, &original, &[]).expect("migrate to jsonl");
+
+        let conv1_file = conversations_dir(&path).join("1.jsonl");
+        let conv2_file = conversations_dir(&path).join("2.jsonl");
+        assert!(conv1_file.exists(), "1.jsonl should be created");
+        assert!(conv2_file.exists(), "2.jsonl should be created");
+
+        // Slim state.json must declare storage_mode="jsonl" and empty inline messages.
+        let raw = fs::read_to_string(&path).expect("read slim state.json");
+        let val: Value = serde_json::from_str(&raw).expect("parse slim state.json");
+        assert_eq!(val.get("storage_mode").and_then(Value::as_str), Some("jsonl"));
+        for conv in val
+            .get("conversations")
+            .and_then(Value::as_array)
+            .expect("conversations array")
+        {
+            assert_eq!(
+                conv.get("messages").and_then(Value::as_array).map(Vec::len),
+                Some(0),
+                "inline messages should be emptied in slim state.json"
+            );
+        }
+
+        // Pre-write backup keeps the prior inline v2 state.json.
+        let bak_path = PathBuf::from(format!("{}.bak", path.display()));
+        assert_eq!(load_state_from(&bak_path).expect("load backup"), original);
+
+        // Hydrated load restores every message from the JSONL files.
+        let restored = load_state_with_jsonl(&path).expect("load hydrated state");
+        assert_eq!(restored, original);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn incremental_save_only_rewrites_dirty_and_missing_conversations() {
+        let dir = unique_temp_dir("jsonl_incremental");
+        let path = dir.join("state.json");
+        let mut state = sample_state_with_two_conversations();
+
+        save_state_incremental(&path, &state, &[]).expect("initial jsonl save");
+
+        let conv2_file = conversations_dir(&path).join("2.jsonl");
+
+        // Append a trailing blank line marker to conv2 so we can verify deterministically
+        // that incremental save does not rewrite non-dirty existing JSONL files.
+        let mut untouched_raw = fs::read_to_string(&conv2_file).expect("read conv2");
+        untouched_raw.push('\n');
+        fs::write(&conv2_file, &untouched_raw).expect("mark conv2");
+
+        // Mutate conv1 (dirty) and conv2 (intentionally omitted from dirty list),
+        // and add conv3 (missing .jsonl must still be created).
+        state.conversations[0].messages.push(PersistedMessage {
+            role: "user".into(),
+            mode: "auto".into(),
+            text: "Nova mensagem em 1.".into(),
+            created: "2026-12-28T10:10:00Z".into(),
+        });
+        state.conversations[1].messages.push(PersistedMessage {
+            role: "agent".into(),
+            mode: "plan".into(),
+            text: "Não deveria ser gravada agora.".into(),
+            created: "2026-12-28T10:11:00Z".into(),
+        });
+        state.conversations.push(PersistedConversation {
+            id: 3,
+            project_id: 1,
+            agy_conversation_id: None,
+            worktree_path: None,
+            worktree_branch: None,
+            title: "Nova".into(),
+            created: "2026-12-28T10:12:00Z".into(),
+            updated_at: Some(1_766_900_720),
+            pinned: false,
+            messages: vec![PersistedMessage {
+                role: "user".into(),
+                mode: "auto".into(),
+                text: "Conversa 3 recém-criada.".into(),
+                created: "2026-12-28T10:12:01Z".into(),
+            }],
+        });
+
+        save_state_incremental(&path, &state, &[1]).expect("incremental save dirty=[1]");
+
+        // Dirty conv1 updated.
+        let conv1_loaded = load_conversation_jsonl(&path, 1)
+            .expect("load conv1")
+            .expect("conv1 exists");
+        assert_eq!(conv1_loaded.len(), 3);
+        assert_eq!(conv1_loaded[2].text, "Nova mensagem em 1.");
+
+        // Non-dirty conv2 left completely untouched (byte-for-byte identical).
+        let conv2_after = fs::read_to_string(&conv2_file).expect("read conv2 after");
+        assert_eq!(conv2_after, untouched_raw);
+        let conv2_loaded = load_conversation_jsonl(&path, 2)
+            .expect("load conv2")
+            .expect("conv2 exists");
+        assert_eq!(conv2_loaded.len(), 1);
+
+        // Missing conv3 created automatically.
+        let conv3_loaded = load_conversation_jsonl(&path, 3)
+            .expect("load conv3")
+            .expect("conv3 exists");
+        assert_eq!(conv3_loaded.len(), 1);
+        assert_eq!(conv3_loaded[0].text, "Conversa 3 recém-criada.");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn jsonl_with_work_log_roundtrip_and_corruption_handling() {
+        let dir = unique_temp_dir("jsonl_work");
+        let path = dir.join("state.json");
+
+        assert_eq!(
+            load_conversation_jsonl(&path, 99).expect("missing returns Ok(None)"),
+            None
+        );
+
+        let messages = vec![
+            PersistedMessage {
+                role: "user".into(),
+                mode: "auto".into(),
+                text: "Analise src/storage.rs".into(),
+                created: "2026-12-28T12:00:00Z".into(),
+            },
+            PersistedMessage {
+                role: "agent".into(),
+                mode: "auto".into(),
+                text: "Concluído\ncom detalhes.".into(),
+                created: "2026-12-28T12:00:05Z".into(),
+            },
+        ];
+        let work = PersistedWorkLog {
+            seconds: 4.25,
+            steps: vec![
+                PersistedWorkStep {
+                    verb: "Leu".into(),
+                    badge: Some("RS".into()),
+                    target: "src/storage.rs".into(),
+                    detail: "712 linhas".into(),
+                },
+                PersistedWorkStep {
+                    verb: "Editou".into(),
+                    badge: None,
+                    target: "src/storage.rs".into(),
+                    detail: "JSONL".into(),
+                },
+            ],
+            tool_ids: vec!["call-1".into(), "call-2".into()],
+            thought: "Separar histórico por conversa.".into(),
+            expanded: true,
+            tokens: Some(1540),
+        };
+
+        save_conversation_jsonl_with_work(&path, 7, &messages, &[(1, work.clone())])
+            .expect("save jsonl with work");
+
+        // Append blank lines to ensure loader skips them cleanly.
+        let jsonl_path = conversations_dir(&path).join("7.jsonl");
+        let mut raw = fs::read_to_string(&jsonl_path).expect("read 7.jsonl");
+        raw.push_str("\n   \n");
+        fs::write(&jsonl_path, raw).expect("append blank lines");
+
+        let loaded_with_work = load_conversation_jsonl_with_work(&path, 7)
+            .expect("load with work")
+            .expect("7.jsonl exists");
+        assert_eq!(loaded_with_work.len(), 2);
+        assert_eq!(loaded_with_work[0].0, messages[0]);
+        assert_eq!(loaded_with_work[0].1, None);
+        assert_eq!(loaded_with_work[1].0, messages[1]);
+        assert_eq!(loaded_with_work[1].1.as_ref(), Some(&work));
+
+        let loaded_msgs = load_conversation_jsonl(&path, 7)
+            .expect("load messages only")
+            .expect("7.jsonl exists");
+        assert_eq!(loaded_msgs, messages);
+
+        // Corrupted line must return Err.
+        fs::write(&jsonl_path, "{corrupted json\n").expect("write corrupt jsonl");
+        assert!(load_conversation_jsonl(&path, 7).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_conversation_jsonl_removes_existing_and_ignores_missing() {
+        let dir = unique_temp_dir("jsonl_delete");
+        let path = dir.join("state.json");
+
+        // Deleting a missing file must not panic or error.
+        delete_conversation_jsonl(&path, 42);
+
+        let msgs = vec![PersistedMessage {
+            role: "user".into(),
+            mode: "auto".into(),
+            text: "Temporária".into(),
+            created: "2026-12-28T13:00:00Z".into(),
+        }];
+        save_conversation_jsonl(&path, 42, &msgs).expect("save 42.jsonl");
+        let jsonl_path = conversations_dir(&path).join("42.jsonl");
+        assert!(jsonl_path.exists());
+
+        delete_conversation_jsonl(&path, 42);
+        assert!(!jsonl_path.exists());
+
+        // Second delete is also a clean no-op.
+        delete_conversation_jsonl(&path, 42);
 
         let _ = fs::remove_dir_all(&dir);
     }
