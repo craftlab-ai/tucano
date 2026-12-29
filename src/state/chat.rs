@@ -80,15 +80,17 @@ impl TucanoApp {
             return Task::none();
         };
         self.slash_menu_open = false;
-        match item.command {
-            "/clear" | "/review" | "/diff" | "/plan" | "/fix-errors" => {
-                self.composer_input = item.command.to_string();
-                self.handle_send_prompt()
-            }
-            _ => {
+        if item.immediate {
+            self.composer_input = item.command.to_string();
+            self.handle_send_prompt()
+        } else {
+            let trimmed = self.composer_input.trim();
+            if !trimmed.is_empty() && !trimmed.starts_with('/') {
+                self.composer_input = format!("{} {}", item.command, trimmed);
+            } else {
                 self.composer_input = format!("{} ", item.command);
-                Task::none()
             }
+            Task::none()
         }
     }
 
@@ -283,6 +285,10 @@ impl TucanoApp {
                 return Task::none();
             }
 
+            if raw_prompt.eq_ignore_ascii_case("/skills") {
+                return self.update(Message::SetPage(Page::Customizations));
+            }
+
             if raw_prompt.eq_ignore_ascii_case("/plan") {
                 self.mode = Mode::Plan;
                 let sid_opt = self
@@ -302,6 +308,28 @@ impl TucanoApp {
                 self.composer_notice = Some("Modo alterado para Planejar.".into());
                 self.persist_state();
                 return Task::none();
+            }
+
+            if raw_prompt.len() > 5
+                && raw_prompt[..5].eq_ignore_ascii_case("/plan")
+                && raw_prompt.as_bytes()[5].is_ascii_whitespace()
+            {
+                self.mode = Mode::Plan;
+                let sid_opt = self
+                    .conversations
+                    .iter()
+                    .find(|c| c.id == conv_id)
+                    .and_then(|c| c.agy_conversation_id.clone());
+                if let Some(sid) = sid_opt {
+                    let worker_key = self.worker_key_for_conv(conv_id);
+                    self.send_acp(AcpCommand::SetConfig {
+                        worker_key,
+                        session_id: sid,
+                        config_id: "mode".into(),
+                        value: Mode::Plan.acp_id().into(),
+                    });
+                }
+                self.persist_state();
             }
 
             if let Some(wt_arg) = raw_prompt.strip_prefix("/worktree") {

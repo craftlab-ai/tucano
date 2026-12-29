@@ -183,43 +183,93 @@ pub struct SlashItem {
     pub command: &'static str,
     pub usage: &'static str,
     pub description: &'static str,
+    pub immediate: bool,
 }
 
-pub const SLASH_COMMANDS: [SlashItem; 7] = [
+pub const SLASH_COMMANDS: [SlashItem; 14] = [
     SlashItem {
         command: "/clear",
         usage: "/clear",
         description: "Limpar histórico e iniciar nova sessão",
+        immediate: true,
     },
     SlashItem {
         command: "/review",
         usage: "/review",
         description: "Abrir aba de revisão Git",
+        immediate: true,
     },
     SlashItem {
         command: "/diff",
         usage: "/diff",
         description: "Atualizar e abrir diff Git",
+        immediate: true,
     },
     SlashItem {
         command: "/run",
         usage: "/run <comando>",
         description: "Executar comando no terminal ConPTY",
+        immediate: false,
     },
     SlashItem {
         command: "/worktree",
         usage: "/worktree <nome>",
         description: "Criar conversa paralela em Git worktree",
+        immediate: false,
     },
     SlashItem {
         command: "/plan",
-        usage: "/plan",
-        description: "Alternar agente para modo Planejar",
+        usage: "/plan [tarefa]",
+        description: "Alternar para modo Planejar ou planejar tarefa",
+        immediate: true,
     },
     SlashItem {
         command: "/fix-errors",
         usage: "/fix-errors",
         description: "Enviar diagnósticos LSP ao agente",
+        immediate: true,
+    },
+    SlashItem {
+        command: "/compact",
+        usage: "/compact [foco]",
+        description: "Compactar histórico para liberar janela de contexto",
+        immediate: true,
+    },
+    SlashItem {
+        command: "/goal",
+        usage: "/goal <objetivo>",
+        description: "Executar autonomamente até concluir o objetivo",
+        immediate: false,
+    },
+    SlashItem {
+        command: "/grill-me",
+        usage: "/grill-me [tarefa]",
+        description: "Entrevistar com perguntas antes de planejar/executar",
+        immediate: false,
+    },
+    SlashItem {
+        command: "/browser",
+        usage: "/browser <tarefa>",
+        description: "Delegar navegação e testes web ao subagente navegador",
+        immediate: false,
+    },
+    SlashItem {
+        command: "/swarm",
+        usage: "/swarm <tarefa>",
+        description: "Executar enxame paralelo de agentes em quadro compartilhado",
+        immediate: false,
+    },
+    SlashItem {
+        command: "/teamwork",
+        usage: "/teamwork <tarefa>",
+        description: "Iniciar time colaborativo de agentes (planos pagos)",
+        immediate: false,
+    },
+    SlashItem {
+        command: "/skills",
+        usage: "/skills",
+        description: "Abrir página de Skills e Regras (Customizações)",
+        immediate: true,
     },
 ];
 

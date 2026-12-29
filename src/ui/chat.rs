@@ -975,13 +975,11 @@ fn composer_box<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
     let mut stack_col = column![].spacing(8).max_width(740).width(Length::Fill);
 
     if app.slash_menu_open && !app.slash_results.is_empty() {
-        let mut menu = column![
-            text("COMANDOS RÁPIDOS (Tab / Enter)")
-                .size(10.0)
-                .font(MEDIUM)
-                .color(p.muted),
-        ]
-        .spacing(2);
+        let header = text("COMANDOS RÁPIDOS (Tab / Enter)")
+            .size(10.0)
+            .font(MEDIUM)
+            .color(p.muted);
+        let mut menu = column![].spacing(2);
         for (idx, item) in app.slash_results.iter().enumerate() {
             let sel = idx == app.slash_selected;
             menu = menu.push(
@@ -1004,10 +1002,18 @@ fn composer_box<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
             );
         }
         stack_col = stack_col.push(
-            container(menu)
-                .padding(8)
-                .width(Length::Fill)
-                .style(boxed(p.surface, p.border, 10.0)),
+            container(
+                column![
+                    header,
+                    container(scrollable(menu).height(Length::Shrink).style(thin_scroll(p)))
+                        .max_height(260)
+                        .width(Length::Fill),
+                ]
+                .spacing(4),
+            )
+            .padding(8)
+            .width(Length::Fill)
+            .style(boxed(p.surface, p.border, 10.0)),
         );
     } else if app.mention_menu_open && !app.mention_results.is_empty() {
         let mut menu = column![

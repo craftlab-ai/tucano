@@ -2647,7 +2647,9 @@ impl TucanoApp {
                 }
                 if self.slash_menu_open {
                     let t = self.composer_input.trim();
-                    let is_exact = matches!(t, "/clear" | "/review" | "/diff" | "/plan" | "/fix-errors");
+                    let is_exact = SLASH_COMMANDS
+                        .iter()
+                        .any(|item| item.immediate && item.command.eq_ignore_ascii_case(t));
                     if !is_exact {
                         return self.apply_slash_selection(self.slash_selected);
                     }

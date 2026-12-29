@@ -1877,3 +1877,103 @@ fn attach_file_or_image_and_folder_context_resolution() {
     assert!(dir_res.text.contains("sub/"));
     assert!(!dir_res.text.contains("ignored.rs"));
 }
+
+#[test]
+fn official_antigravity_slash_commands_filter_and_dispatch() {
+    let dir = TestDir::new("official-slash-cmds");
+    let mut app = test_app(&dir.path);
+    app.agy_available = true;
+    app.page = Page::Conversation;
+
+    // 1. All 7 requested official commands are registered and /clear stays at index 0
+    assert_eq!(SLASH_COMMANDS[0].command, "/clear");
+    for expected in [
+        "/compact",
+        "/goal",
+        "/grill-me",
+        "/browser",
+        "/swarm",
+        "/teamwork",
+        "/skills",
+    ] {
+        assert!(
+            SLASH_COMMANDS.iter().any(|c| c.command == expected),
+            "comando oficial ausente: {}",
+            expected
+        );
+    }
+
+    // 2. Prefix filtering finds /swarm and selection inserts "/swarm "
+    let _ = app.update(Message::ComposerChanged("/sw".into()));
+    assert!(app.slash_menu_open);
+    assert_eq!(app.slash_results.len(), 1);
+    assert_eq!(app.slash_results[0].command, "/swarm");
+    let _ = app.update(Message::SelectSlashItem(0));
+    assert!(!app.slash_menu_open);
+    assert_eq!(app.composer_input, "/swarm ");
+
+    // 3. Selecting a non-immediate command preserves existing draft typed before + -> Ações
+    app.composer_input = "investigar bug".into();
+    let _ = app.update(Message::TriggerComposerActions);
+    assert!(app.slash_menu_open);
+    let swarm_idx = app
+        .slash_results
+        .iter()
+        .position(|c| c.command == "/swarm")
+        .expect("/swarm presente na lista");
+    let _ = app.update(Message::SelectSlashItem(swarm_idx));
+    assert_eq!(app.composer_input, "/swarm investigar bug");
+
+    // 4. Selecting /grill-me from prefix inserts "/grill-me "
+    let _ = app.update(Message::ComposerChanged("/gr".into()));
+    assert_eq!(app.slash_results.len(), 1);
+    assert_eq!(app.slash_results[0].command, "/grill-me");
+    let _ = app.update(Message::SelectSlashItem(0));
+    assert_eq!(app.composer_input, "/grill-me ");
+
+    // 5. Selecting /skills switches to Page::Customizations immediately
+    let _ = app.update(Message::ComposerChanged("/sk".into()));
+    assert_eq!(app.slash_results.len(), 1);
+    assert_eq!(app.slash_results[0].command, "/skills");
+    let _ = app.update(Message::SelectSlashItem(0));
+    assert_eq!(app.page, Page::Customizations);
+    assert!(app.composer_input.is_empty());
+
+    // 6. /plan alone changes mode to Plan without appending a user message
+    app.mode = Mode::Auto;
+    let initial_msgs = app.active_conversation().unwrap().messages.len();
+    app.composer_input = "/plan".into();
+    let _ = app.update(Message::SendPrompt);
+    assert_eq!(app.mode, Mode::Plan);
+    assert_eq!(
+        app.active_conversation().unwrap().messages.len(),
+        initial_msgs
+    );
+
+    // 7. /plan <tarefa> changes mode to Plan AND dispatches the prompt
+    app.mode = Mode::Auto;
+    app.composer_input = "/plan estruturar arquitetura".into();
+    let _ = app.update(Message::SendPrompt);
+    assert_eq!(app.mode, Mode::Plan);
+    let msgs = &app.active_conversation().unwrap().messages;
+    assert!(msgs.len() > initial_msgs);
+    assert!(msgs
+        .iter()
+        .any(|m| m.role == Role::User && m.text == "/plan estruturar arquitetura"));
+
+    // 8. /compact executes immediately when selected from the menu and dispatches "/compact"
+    let cid = app.active_conversation_id;
+    if let Some(rt) = app.runtimes.get_mut(&cid) {
+        rt.running = false;
+        rt.active_agent_msg_id = None;
+    }
+    let _ = app.update(Message::ComposerChanged("/comp".into()));
+    assert_eq!(app.slash_results.len(), 1);
+    assert_eq!(app.slash_results[0].command, "/compact");
+    let _ = app.update(Message::SelectSlashItem(0));
+    assert!(app.composer_input.is_empty());
+    let msgs_after = &app.active_conversation().unwrap().messages;
+    assert!(msgs_after
+        .iter()
+        .any(|m| m.role == Role::User && m.text == "/compact"));
+}
