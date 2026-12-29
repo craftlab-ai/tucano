@@ -20,9 +20,7 @@ use tokio::sync::mpsc;
 use crate::agy::{find_agy_binary, AgyModel, AgyModelFamily};
 use crate::mcp::{build_acp_mcp_servers, McpCapabilities, McpServerConfig};
 use crate::model::{badge_for, Mode, WorkStep};
-
-#[cfg(target_os = "windows")]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+use crate::process_host;
 
 const RECONNECT_BACKOFF_SECS: [u64; 5] = [1, 2, 5, 5, 5];
 
@@ -614,15 +612,17 @@ async fn run_acp_worker(
 ) {
     let mut reconnect_attempts: usize = 0;
     let mut pre_init_queue: VecDeque<AcpCommand> = VecDeque::new();
+    let mut active_generation: u64 = 0;
 
     'reconnect: loop {
+        active_generation = active_generation.wrapping_add(1);
         let mut cmd = tokio::process::Command::new(&bin);
         cmd.args(["acp", "--stdio"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        #[cfg(target_os = "windows")]
-        cmd.creation_flags(CREATE_NO_WINDOW);
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        process_host::apply_no_window(&mut cmd);
 
         let mut child = match cmd.spawn() {
             Ok(c) => c,
@@ -653,11 +653,19 @@ async fn run_acp_worker(
             }
         };
 
+        let job = child.id().and_then(process_host::attach_child_pid);
+        let stderr_ring = child.stderr.take().map(process_host::spawn_stderr_reader);
+
         let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             let _ = child.kill().await;
+            tokio::task::yield_now().await;
+            drop(job);
             let _ = out.send(AcpEvent::Error {
                 worker_key: worker_key.clone(),
-                message: "Falha ao capturar stdin/stdout do servidor ACP.".into(),
+                message: append_stderr_tail(
+                    "Falha ao capturar stdin/stdout do servidor ACP.".into(),
+                    stderr_ring.as_ref(),
+                ),
             });
             return;
         };
@@ -665,6 +673,7 @@ async fn run_acp_worker(
         let mut lines = BufReader::new(stdout).lines();
         let mut next_id: u64 = 1;
         let mut pending: HashMap<u64, PendingRpc> = HashMap::new();
+        let mut pending_rpc_generations: HashMap<String, u64> = HashMap::new();
         let mut initialized = false;
         let mut supports_image = false;
         let mut supports_embedded_context = false;
@@ -685,14 +694,19 @@ async fn run_acp_worker(
         });
         if let Err(e) = write_json(&mut stdin, &init_req).await {
             let _ = child.kill().await;
+            tokio::task::yield_now().await;
+            drop(job);
             prune_stale_pre_init_commands(&mut pre_init_queue, &out);
             if reconnect_attempts >= RECONNECT_BACKOFF_SECS.len() {
                 let _ = out.send(AcpEvent::Error {
                     worker_key: worker_key.clone(),
-                    message: format!(
-                        "Falha no initialize ACP após {} tentativas: {}",
-                        RECONNECT_BACKOFF_SECS.len(),
-                        e
+                    message: append_stderr_tail(
+                        format!(
+                            "Falha no initialize ACP após {} tentativas: {}",
+                            RECONNECT_BACKOFF_SECS.len(),
+                            e
+                        ),
+                        stderr_ring.as_ref(),
                     ),
                 });
                 return;
@@ -728,17 +742,22 @@ async fn run_acp_worker(
                         pre_init_queue.push_back(c);
                         continue;
                     }
-                    dispatch_acp_command(
+                    if dispatch_acp_command(
                         &worker_key,
                         c,
                         &mut stdin,
                         &mut next_id,
                         &mut pending,
+                        &mut pending_rpc_generations,
+                        active_generation,
                         &out,
                         supports_image,
                         supports_embedded_context,
                         mcp_capabilities,
-                    ).await;
+                    ).await {
+                        unexpected_exit = true;
+                        break;
+                    }
                 }
                 line_res = lines.next_line() => {
                     let Ok(Some(line)) = line_res else {
@@ -759,6 +778,8 @@ async fn run_acp_worker(
                             }
                         } else if method == "session/request_permission" {
                             if let Some(req) = parse_permission_request(&msg) {
+                                pending_rpc_generations
+                                    .insert(req.rpc_id.to_string(), active_generation);
                                 let _ = out.send(AcpEvent::PermissionRequest {
                                     worker_key: worker_key.clone(),
                                     request: req,
@@ -804,12 +825,17 @@ async fn run_acp_worker(
                                             e
                                         ),
                                     });
+                                    unexpected_exit = true;
+                                    break;
                                 }
                             }
                             PendingRpc::Init => {
                                 let _ = out.send(AcpEvent::Error {
                                     worker_key: worker_key.clone(),
-                                    message: format!("Erro no initialize ACP: {}", err_msg),
+                                    message: append_stderr_tail(
+                                        format!("Erro no initialize ACP: {}", err_msg),
+                                        stderr_ring.as_ref(),
+                                    ),
                                 });
                                 unexpected_exit = true;
                                 break;
@@ -850,25 +876,35 @@ async fn run_acp_worker(
                                 supports_embedded_context,
                                 mcp_capabilities,
                             });
+                            let mut pipe_broken = false;
                             while let Some(queued) = pre_init_queue.pop_front() {
-                                dispatch_acp_command(
+                                if dispatch_acp_command(
                                     &worker_key,
                                     queued,
                                     &mut stdin,
                                     &mut next_id,
                                     &mut pending,
+                                    &mut pending_rpc_generations,
+                                    active_generation,
                                     &out,
                                     supports_image,
                                     supports_embedded_context,
                                     mcp_capabilities,
-                                ).await;
+                                ).await {
+                                    pipe_broken = true;
+                                    break;
+                                }
+                            }
+                            if pipe_broken {
+                                unexpected_exit = true;
+                                break;
                             }
                         }
                         PendingRpc::NewSession { conv_id, model_value, effort, mode } => {
                             if let Some(boot) = parse_session_new(conv_id, result) {
                                 let sid = boot.session_id.clone();
                                 let _ = out.send(AcpEvent::SessionReady(boot));
-                                apply_session_config(
+                                if apply_session_config(
                                     &worker_key,
                                     &mut stdin,
                                     &mut next_id,
@@ -878,7 +914,10 @@ async fn run_acp_worker(
                                     mode,
                                     model_value,
                                     effort,
-                                ).await;
+                                ).await {
+                                    unexpected_exit = true;
+                                    break;
+                                }
                             } else {
                                 let _ = out.send(AcpEvent::Error {
                                     worker_key: worker_key.clone(),
@@ -890,7 +929,7 @@ async fn run_acp_worker(
                             let boot = parse_session_load(conv_id, &session_id, result);
                             let sid = boot.session_id.clone();
                             let _ = out.send(AcpEvent::SessionReady(boot));
-                            apply_session_config(
+                            if apply_session_config(
                                 &worker_key,
                                 &mut stdin,
                                 &mut next_id,
@@ -900,7 +939,10 @@ async fn run_acp_worker(
                                 mode,
                                 model_value,
                                 effort,
-                            ).await;
+                            ).await {
+                                unexpected_exit = true;
+                                break;
+                            }
                         }
                         PendingRpc::ForkSession { new_conv_id, mode } => {
                             if let Some((cid, sid)) = parse_session_fork(new_conv_id, result) {
@@ -908,7 +950,7 @@ async fn run_acp_worker(
                                     new_conv_id: cid,
                                     session_id: sid.clone(),
                                 });
-                                apply_session_config(
+                                if apply_session_config(
                                     &worker_key,
                                     &mut stdin,
                                     &mut next_id,
@@ -918,7 +960,10 @@ async fn run_acp_worker(
                                     mode,
                                     None,
                                     None,
-                                ).await;
+                                ).await {
+                                    unexpected_exit = true;
+                                    break;
+                                }
                             } else {
                                 let _ = out.send(AcpEvent::Error {
                                     worker_key: worker_key.clone(),
@@ -950,6 +995,8 @@ async fn run_acp_worker(
         }
 
         let _ = child.kill().await;
+        tokio::task::yield_now().await;
+        drop(job);
 
         if cmd_closed {
             drain_pending_prompts(&mut pending, &out, "Sessão ACP encerrada durante o turno.");
@@ -957,16 +1004,19 @@ async fn run_acp_worker(
             break 'reconnect;
         }
         if unexpected_exit {
-            drain_pending_prompts(
-                &mut pending,
-                &out,
-                "Conexão ACP encerrada inesperadamente durante o turno.",
+            let reason = append_stderr_tail(
+                "Conexão ACP encerrada inesperadamente durante o turno.".into(),
+                stderr_ring.as_ref(),
             );
+            drain_pending_prompts(&mut pending, &out, &reason);
             prune_stale_pre_init_commands(&mut pre_init_queue, &out);
             if reconnect_attempts >= RECONNECT_BACKOFF_SECS.len() {
                 let _ = out.send(AcpEvent::Error {
                     worker_key: worker_key.clone(),
-                    message: "Conexão ACP encerrada após 5 tentativas de reconexão.".into(),
+                    message: append_stderr_tail(
+                        "Conexão ACP encerrada após 5 tentativas de reconexão.".into(),
+                        stderr_ring.as_ref(),
+                    ),
                 });
                 return;
             }
@@ -983,6 +1033,33 @@ async fn run_acp_worker(
             continue 'reconnect;
         }
         break 'reconnect;
+    }
+}
+
+fn append_stderr_tail(msg: String, stderr: Option<&process_host::StderrRing>) -> String {
+    let Some(ring) = stderr else {
+        return msg;
+    };
+    let tail = ring.snapshot();
+    if tail.is_empty() {
+        msg
+    } else {
+        format!("{}\nstderr:\n{}", msg, tail)
+    }
+}
+
+fn take_valid_permission_rpc(
+    pending_rpc_generations: &mut HashMap<String, u64>,
+    active_generation: u64,
+    rpc_id: u64,
+) -> bool {
+    let key = rpc_id.to_string();
+    match pending_rpc_generations.get(&key).copied() {
+        Some(rpc_gen) if rpc_gen == active_generation => {
+            pending_rpc_generations.remove(&key);
+            true
+        }
+        _ => false,
     }
 }
 
@@ -1031,11 +1108,13 @@ async fn dispatch_acp_command(
     stdin: &mut ChildStdin,
     next_id: &mut u64,
     pending: &mut HashMap<u64, PendingRpc>,
+    pending_rpc_generations: &mut HashMap<String, u64>,
+    active_generation: u64,
     out: &mpsc::UnboundedSender<AcpEvent>,
     supports_image: bool,
     supports_embedded_context: bool,
     mcp_capabilities: McpCapabilities,
-) {
+) -> bool {
     match c {
         AcpCommand::EnsureSession { conv_id, cwd, model_value, effort, mode, mcp_servers, .. } => {
             if let Err(e) = send_session_new(
@@ -1054,6 +1133,7 @@ async fn dispatch_acp_command(
                     worker_key: worker_key.to_string(),
                     message: format!("Erro em session/new: {}", e),
                 });
+                return true;
             }
         }
         AcpCommand::LoadSession { conv_id, session_id, cwd, model_value, effort, mode, mcp_servers, .. } => {
@@ -1085,6 +1165,7 @@ async fn dispatch_acp_command(
                     worker_key: worker_key.to_string(),
                     message: format!("Erro em session/load: {}", e),
                 });
+                return true;
             }
         }
         AcpCommand::ForkSession { new_conv_id, source_session_id, cwd, mode, mcp_servers, .. } => {
@@ -1108,6 +1189,7 @@ async fn dispatch_acp_command(
                     worker_key: worker_key.to_string(),
                     message: format!("Erro em session/fork: {}", e),
                 });
+                return true;
             }
         }
         AcpCommand::SetConfig { session_id, config_id, value, .. } => {
@@ -1130,6 +1212,7 @@ async fn dispatch_acp_command(
                     worker_key: worker_key.to_string(),
                     message: format!("Erro em session/set_config_option: {}", e),
                 });
+                return true;
             }
         }
         AcpCommand::SendPrompt { session_id, payload, .. } => {
@@ -1154,9 +1237,13 @@ async fn dispatch_acp_command(
                     total_tokens: None,
                     error: Some(format!("Erro ao enviar prompt: {}", e)),
                 });
+                return true;
             }
         }
         AcpCommand::ReplyPermission { rpc_id, option_id, .. } => {
+            if !take_valid_permission_rpc(pending_rpc_generations, active_generation, rpc_id) {
+                return false;
+            }
             let outcome = match option_id {
                 Some(oid) => json!({ "outcome": "selected", "optionId": oid }),
                 None => json!({ "outcome": "cancelled" }),
@@ -1171,6 +1258,7 @@ async fn dispatch_acp_command(
                     worker_key: worker_key.to_string(),
                     message: format!("Erro ao responder permissão: {}", e),
                 });
+                return true;
             }
         }
         AcpCommand::Cancel { session_id, .. } => {
@@ -1184,10 +1272,12 @@ async fn dispatch_acp_command(
                     worker_key: worker_key.to_string(),
                     message: format!("Erro ao cancelar turno: {}", e),
                 });
+                return true;
             }
         }
         AcpCommand::CloseWorker { .. } => {}
     }
+    false
 }
 
 async fn sleep_or_closed(
@@ -1262,7 +1352,7 @@ async fn apply_session_config(
     mode: Mode,
     model_value: Option<String>,
     effort: Option<String>,
-) {
+) -> bool {
     for (cfg_id, val) in [
         ("mode", Some(mode.acp_id().to_string())),
         ("model", model_value),
@@ -1288,9 +1378,11 @@ async fn apply_session_config(
                     worker_key: worker_key.to_string(),
                     message: format!("Erro ao configurar sessão ({}): {}", cfg_id, e),
                 });
+                return true;
             }
         }
     }
+    false
 }
 
 /// Reusable end-to-end single-turn runner over `agy acp --stdio` (used by `--acp-run` verification).
@@ -1306,21 +1398,27 @@ pub async fn run_acp_oneshot_turn(
     cmd.args(["acp", "--stdio"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true);
-    #[cfg(target_os = "windows")]
-    cmd.creation_flags(CREATE_NO_WINDOW);
+    process_host::apply_no_window(&mut cmd);
 
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Falha ao iniciar `agy acp --stdio`: {}", e))?;
+    let job = child.id().and_then(process_host::attach_child_pid);
+    let stderr_ring = child.stderr.take().map(process_host::spawn_stderr_reader);
+
     let Some(mut stdin) = child.stdin.take() else {
         let _ = child.kill().await;
-        return Err("sem stdin".into());
+        tokio::task::yield_now().await;
+        drop(job);
+        return Err(append_stderr_tail("sem stdin".into(), stderr_ring.as_ref()));
     };
     let Some(stdout) = child.stdout.take() else {
         let _ = child.kill().await;
-        return Err("sem stdout".into());
+        tokio::task::yield_now().await;
+        drop(job);
+        return Err(append_stderr_tail("sem stdout".into(), stderr_ring.as_ref()));
     };
     let mut lines = BufReader::new(stdout).lines();
 
@@ -1335,7 +1433,9 @@ pub async fn run_acp_oneshot_turn(
     )
     .await;
     let _ = child.kill().await;
-    result
+    tokio::task::yield_now().await;
+    drop(job);
+    result.map_err(|e| append_stderr_tail(e, stderr_ring.as_ref()))
 }
 
 async fn run_acp_oneshot_io<W, R>(
@@ -1632,7 +1732,22 @@ pub fn parse_session_fork(new_conv_id: usize, result: &Value) -> Option<(usize, 
 }
 
 pub fn should_fallback_load_to_new(rpc_error: &Value) -> bool {
-    rpc_error.is_object() || rpc_error.is_string()
+    let message = match rpc_error {
+        Value::Object(map) => {
+            if map.get("code").and_then(Value::as_i64) == Some(-32002) {
+                return true;
+            }
+            map.get("message").and_then(Value::as_str).unwrap_or("")
+        }
+        Value::String(s) => s.as_str(),
+        _ => return false,
+    };
+    let msg = message.to_ascii_lowercase();
+    msg.contains("not found")
+        || msg.contains("unknown session")
+        || msg.contains("no such session")
+        || msg.contains("invalid session")
+        || msg.contains("session does not exist")
 }
 
 fn parse_acp_models(result: &Value) -> Vec<AgyModelFamily> {
@@ -2298,7 +2413,26 @@ mod tests {
             "code": -32002,
             "message": "Session not found"
         })));
+        assert!(should_fallback_load_to_new(&json!({
+            "code": -32002,
+            "message": "resource missing"
+        })));
         assert!(should_fallback_load_to_new(&json!("unknown session")));
+        assert!(should_fallback_load_to_new(&json!({
+            "code": -32000,
+            "message": "no such session: sid-123"
+        })));
+        assert!(should_fallback_load_to_new(&json!("Invalid session ID")));
+        assert!(!should_fallback_load_to_new(&json!({
+            "code": -32001,
+            "message": "unauthorized"
+        })));
+        assert!(!should_fallback_load_to_new(&json!("invalid cwd")));
+        assert!(!should_fallback_load_to_new(&json!({
+            "code": -32603,
+            "message": "internal error"
+        })));
+        assert!(!should_fallback_load_to_new(&json!({})));
         assert!(!should_fallback_load_to_new(&Value::Null));
 
         let omitted_id = json!({
@@ -2312,6 +2446,24 @@ mod tests {
         assert_eq!(boot.conv_id, 5);
         assert_eq!(boot.session_id, "sid-existing");
         assert_eq!(boot.models.len(), 1);
+    }
+
+    #[test]
+    fn stale_permission_rpc_is_rejected_and_removed_after_reply() {
+        let mut pending_gens = HashMap::new();
+        pending_gens.insert("42".to_string(), 2u64);
+
+        // Wrong worker generation is rejected without removing the entry.
+        assert!(!take_valid_permission_rpc(&mut pending_gens, 3, 42));
+        assert!(pending_gens.contains_key("42"));
+
+        // Unknown rpc_id is rejected.
+        assert!(!take_valid_permission_rpc(&mut pending_gens, 2, 99));
+
+        // Matching generation succeeds once and consumes the entry.
+        assert!(take_valid_permission_rpc(&mut pending_gens, 2, 42));
+        assert!(!take_valid_permission_rpc(&mut pending_gens, 2, 42));
+        assert!(pending_gens.is_empty());
     }
 
     #[test]
