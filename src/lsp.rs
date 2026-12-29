@@ -1509,6 +1509,26 @@ mod tests {
             }
         }
 
+        struct DelayedReader {
+            inner: std::io::Cursor<Vec<u8>>,
+            yielded_once: bool,
+        }
+
+        impl tokio::io::AsyncRead for DelayedReader {
+            fn poll_read(
+                mut self: std::pin::Pin<&mut Self>,
+                cx: &mut std::task::Context<'_>,
+                buf: &mut tokio::io::ReadBuf<'_>,
+            ) -> std::task::Poll<std::io::Result<()>> {
+                if !self.yielded_once {
+                    self.yielded_once = true;
+                    cx.waker().wake_by_ref();
+                    return std::task::Poll::Pending;
+                }
+                std::pin::Pin::new(&mut self.inner).poll_read(cx, buf)
+            }
+        }
+
         let mut wire = Vec::new();
         let init_ok = json!({
             "jsonrpc": "2.0",
@@ -1516,7 +1536,12 @@ mod tests {
             "result": { "capabilities": {} }
         });
         write_lsp_message(&mut wire, &init_ok).await.unwrap();
-        let mut reader = BufReader::new(std::io::Cursor::new(wire));
+        // Force the first select! poll to drain pre-queued DidOpen into `pre_init`
+        // before the `initialize` response becomes readable (eliminates select! race).
+        let mut reader = BufReader::new(DelayedReader {
+            inner: std::io::Cursor::new(wire),
+            yielded_once: false,
+        });
         let mut sink = FailAfterFirstFlush { flushes: 0 };
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
         let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
