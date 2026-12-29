@@ -384,20 +384,20 @@ pub fn primary_btn(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Sty
     }
 }
 
-/// Interactive option row inside the ask_question bar.
+/// Interactive option row inside the ask_question bar (borderless, Antigravity-style).
 pub fn question_option_btn(
     p: Palette,
     selected: bool,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, s| {
-        let (bg, line) = if selected {
-            (p.plan_bg, p.accent)
+        let (bg, fg) = if selected {
+            (p.plan_bg, p.text)
         } else if hovered(s) {
-            (p.hover, p.muted)
+            (p.hover, p.text)
         } else {
-            (p.surface, p.border)
+            (Color::TRANSPARENT, p.text)
         };
-        btn(Some(bg), p.text, line, 8.0)
+        btn(Some(bg), fg, Color::TRANSPARENT, 6.0)
     }
 }
 
@@ -408,16 +408,45 @@ pub fn question_step_btn(
     answered: bool,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, s| {
-        let (bg, fg, line) = if active {
-            (p.accent, p.on_accent, Color::TRANSPARENT)
+        let (bg, fg) = if active {
+            (p.pill, p.text)
         } else if answered {
-            (p.ok_bg, p.ok, p.ok_border)
+            (p.ok_bg, p.ok)
         } else if hovered(s) {
-            (p.hover, p.text, p.border)
+            (p.hover, p.text)
         } else {
-            (p.pill, p.muted, Color::TRANSPARENT)
+            (Color::TRANSPARENT, p.muted)
         };
-        btn(Some(bg), fg, line, 6.0)
+        btn(Some(bg), fg, Color::TRANSPARENT, 5.0)
+    }
+}
+
+/// Subtle borderless "Pular" action button inside the ask_question bar.
+pub fn question_skip_btn(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, s| {
+        let (bg, fg) = if hovered(s) {
+            (Some(p.hover), p.text)
+        } else {
+            (None, p.muted)
+        };
+        btn(bg, fg, Color::TRANSPARENT, 6.0)
+    }
+}
+
+/// Antigravity-style blue submit pill inside the ask_question bar.
+pub fn question_submit_btn(
+    p: Palette,
+    enabled: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, s| {
+        let (bg, fg) = if enabled {
+            let base = hex(0x2A5EA8);
+            let hover = hex(0x3470C4);
+            (if hovered(s) { hover } else { base }, hex(0xFFFFFF))
+        } else {
+            (p.plan_bg, p.plan_text)
+        };
+        btn(Some(bg), fg, Color::TRANSPARENT, 7.0)
     }
 }
 

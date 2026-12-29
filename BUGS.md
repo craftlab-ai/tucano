@@ -13,6 +13,13 @@ No momento não há bugs abertos catalogados. Quando um novo problema for identi
 
 ## Bugs Corrigidos & Causa Raiz
 
+### 15. Duplicação de resposta do agente, excesso de bordas laranja e corte na `status_bar`
+- **Data / Versão:** `2026-12-29` (pós-`v0.15.0`)
+- **Sintoma:** (a) Na conversa `239` (msg `243`, vista via `tucano_get_messages`), a resposta completa do agente aparecia concatenada duas vezes seguidas; (b) na barra inferior `status_bar`, `"Conta Google"` sofria corte na direita (`Conta Googl`) e aparecia duplicada abaixo do compositor; (c) o bloco `Atenção & Ativos` da sidebar e o card de permissão do chat usavam contorno sólido `p.accent` (laranja forte) em vez da linguagem *Quiet Frame*; (d) `theme_btn` na topbar não compartilhava `height(26)`/`pill_tab` com os demais botões.
+- **Causa raiz:** (a) `AcpEvent::TextDelta` fazia `msg.text.push_str(&text)` sem proteção contra replay de chunk completo; (b) `status_bar` não isolava o container esquerdo flexível com `clip(true)` nem aplicava `Wrapping::None`; (c) bordas `p.accent` remanescentes em `src/ui/sidebar.rs` e `src/ui/chat.rs`; (d) `theme_btn` usava `selector_btn(p)`.
+- **Correção & arquivos:** Criado `append_text_delta_dedup` em `src/state/acp_handlers.rs` (com teste `acp_text_delta_dedup_prevents_replayed_full_response` em `src/state/tests.rs`); `status_bar` com `Wrapping::None` e `clip(true)` no grupo esquerdo em `src/ui/mod.rs`; removida duplicação de `"Conta Google"` em `src/ui/chat.rs`; bordas neutras em `src/ui/sidebar.rs` e `src/ui/chat.rs` + padding inferior extra quando `pending_questions` está ativo; `theme_btn` padronizado com `height(26)` e `pill_tab` em `src/ui/topbar.rs`.
+- **Prevenção / teste:** Validado com `powershell -ExecutionPolicy Bypass -File scripts/verify.ps1`.
+
 ### 11. Falha de CI/Release (`v0.12.0`–`v0.14.0`) nos testes `ask_question_bar_*`
 - **Data / Versão:** `2026-12-29` (`v0.14.0`)
 - **Sintoma:** Os workflows `CI` e `Release` no GitHub Actions falharam em `scripts/verify.ps1` com `ask_question_bar_survives_turn_finished_and_submits_answers` e `ask_question_bar_pauses_queue_and_clears_on_manual_prompt_or_escape` falhando, impedindo a publicação de releases após `v0.11.0`.

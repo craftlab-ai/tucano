@@ -274,7 +274,7 @@ impl TucanoApp {
                     .map(|t| t.elapsed().as_secs_f32())
                     .unwrap_or(0.0);
                 if let Some((_, msg)) = self.find_streaming_agent_msg_mut(&session_id) {
-                    msg.text.push_str(&text);
+                    append_text_delta_dedup(&mut msg.text, &text);
                     if let Some(w) = msg.work.as_mut() {
                         w.seconds = elapsed.max(0.01);
                     }
@@ -631,4 +631,14 @@ impl TucanoApp {
         conv.messages.get_mut(msg_idx).map(|m| (cid, m))
     }
 
+}
+
+pub(super) fn append_text_delta_dedup(dst: &mut String, delta: &str) {
+    if delta.is_empty() {
+        return;
+    }
+    if delta.len() >= 32 && (dst == delta || dst.ends_with(delta)) {
+        return;
+    }
+    dst.push_str(delta);
 }

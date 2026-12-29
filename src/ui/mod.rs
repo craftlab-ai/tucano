@@ -335,7 +335,7 @@ fn quick_open_overlay<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message
 }
 
 fn status_bar<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
-    let mut left = row![].spacing(10).align_y(Alignment::Center);
+    let mut left = row![].spacing(8).align_y(Alignment::Center);
 
     if app.agy_quotas.is_empty() {
         let msg = if app.agy_loading_usage {
@@ -347,7 +347,7 @@ fn status_bar<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         } else {
             "CLI `agy` não encontrada".to_string()
         };
-        left = left.push(text(msg).size(11).color(p.muted));
+        left = left.push(text(msg).size(11).color(p.muted).wrapping(text::Wrapping::None));
     } else {
         for q in app.agy_quotas.iter().filter(|q| q.remaining != "disabled").take(3) {
             let short_bucket = if q.bucket.contains("Gemini") {
@@ -373,8 +373,13 @@ fn status_bar<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
                 row![
                     text(format!("{} {}", short_bucket, short_win))
                         .size(11)
-                        .color(p.muted),
-                    text(&q.remaining).size(11).font(MONO).color(pct_color),
+                        .color(p.muted)
+                        .wrapping(text::Wrapping::None),
+                    text(&q.remaining)
+                        .size(11)
+                        .font(MONO)
+                        .color(pct_color)
+                        .wrapping(text::Wrapping::None),
                 ]
                 .spacing(4)
                 .align_y(Alignment::Center),
@@ -395,7 +400,8 @@ fn status_bar<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
             container(
                 text(format!("Reconectando ACP (tentativa {}/5)...", attempt))
                     .size(11)
-                    .color(p.badge_text),
+                    .color(p.badge_text)
+                    .wrapping(text::Wrapping::None),
             )
             .padding([1, 6])
             .style(chip(p.badge_bg, 4.0)),
@@ -409,11 +415,12 @@ fn status_bar<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         };
         left = left.push(
             row![
-                text("Ctx").size(11).color(p.muted),
+                text("Ctx").size(11).color(p.muted).wrapping(text::Wrapping::None),
                 text(format!("{}k/{}", used_k, size_lbl))
                     .size(11)
                     .font(MONO)
-                    .color(p.text_2),
+                    .color(p.text_2)
+                    .wrapping(text::Wrapping::None),
             ]
             .spacing(4)
             .align_y(Alignment::Center),
@@ -424,19 +431,34 @@ fn status_bar<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         let mut r = row![].spacing(6).align_y(Alignment::Center);
         if let Some(tier) = &app.agy_tier {
             r = r.push(
-                container(text(tier).size(10.5).color(p.plan_text))
-                    .padding([1, 6])
-                    .style(crate::theme::chip(p.plan_bg, 4.0)),
+                container(
+                    text(tier)
+                        .size(10.5)
+                        .color(p.plan_text)
+                        .wrapping(text::Wrapping::None),
+                )
+                .padding([1, 6])
+                .style(crate::theme::chip(p.plan_bg, 4.0)),
             );
         }
         r.push(icon(Icon::User, 12.0, p.ok))
-            .push(text("Conta Google").size(11).font(MEDIUM).color(p.ok))
+            .push(
+                text("Conta Google")
+                    .size(11)
+                    .font(MEDIUM)
+                    .color(p.ok)
+                    .wrapping(text::Wrapping::None),
+            )
             .into()
     } else {
         button(
             row![
                 icon(Icon::User, 12.0, p.accent),
-                text("Entrar com Google").size(11).font(MEDIUM).color(p.accent),
+                text("Entrar com Google")
+                    .size(11)
+                    .font(MEDIUM)
+                    .color(p.accent)
+                    .wrapping(text::Wrapping::None),
             ]
             .spacing(5)
             .align_y(Alignment::Center),
@@ -448,12 +470,20 @@ fn status_bar<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
     };
 
     container(
-        row![left, horizontal_space(), account_el]
-            .align_y(Alignment::Center)
-            .width(Length::Fill),
+        row![
+            container(left).width(Length::Fill).clip(true),
+            container(account_el).padding(Padding {
+                top: 0.0,
+                right: 0.0,
+                bottom: 0.0,
+                left: 8.0,
+            }),
+        ]
+        .align_y(Alignment::Center)
+        .width(Length::Fill),
     )
     .height(24)
-    .padding([0, 10])
+    .padding([0, 12])
     .align_y(Alignment::Center)
     .style(fill(p.shell_frame))
     .into()

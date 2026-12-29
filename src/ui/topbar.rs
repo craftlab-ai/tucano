@@ -184,9 +184,10 @@ pub fn center_header<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message>
         ThemeMode::Dark => Icon::Sun,
         ThemeMode::Light => Icon::Moon,
     };
-    let theme_btn = button(icon(theme_icon, 14.0, p.muted))
-        .padding([6, 7])
-        .style(selector_btn(p))
+    let theme_btn = button(icon(theme_icon, 13.5, p.muted))
+        .height(26)
+        .padding([0, 7])
+        .style(pill_tab(p, false))
         .on_press(Message::ToggleTheme);
 
     let mut bar = row![left, horizontal_space()].spacing(6).align_y(Alignment::Center);
@@ -267,9 +268,10 @@ pub fn page_header<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         ThemeMode::Dark => Icon::Sun,
         ThemeMode::Light => Icon::Moon,
     };
-    let theme_btn = button(icon(theme_icon, 14.0, p.muted))
-        .padding([6, 7])
-        .style(selector_btn(p))
+    let theme_btn = button(icon(theme_icon, 13.5, p.muted))
+        .height(26)
+        .padding([0, 7])
+        .style(pill_tab(p, false))
         .on_press(Message::ToggleTheme);
 
     container(

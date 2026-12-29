@@ -448,6 +448,7 @@ pub enum Message {
     QuestionNavigate(usize),
     QuestionPrev,
     QuestionNext,
+    QuestionToggleCollapse,
     SubmitQuestions,
     DismissQuestions,
     ModelsLoaded(Result<Vec<AgyModelFamily>, String>),
@@ -3390,6 +3391,16 @@ impl TucanoApp {
                     if pq.active_index + 1 < pq.questions.len() {
                         pq.active_index += 1;
                     }
+                }
+            }
+            Message::QuestionToggleCollapse => {
+                let cid = self.active_conversation_id;
+                if let Some(pq) = self
+                    .runtimes
+                    .get_mut(&cid)
+                    .and_then(|rt| rt.pending_questions.as_mut())
+                {
+                    pq.collapsed = !pq.collapsed;
                 }
             }
             Message::SubmitQuestions => {

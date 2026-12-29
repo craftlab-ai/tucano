@@ -585,11 +585,7 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
             container(triage_col)
                 .width(Length::Fill)
                 .padding([7, 8])
-                .style(boxed(
-                    p.surface,
-                    if attention_n > 0 { p.accent } else { p.border },
-                    9.0,
-                )),
+                .style(boxed(p.surface, p.border, 9.0)),
         );
     }
 

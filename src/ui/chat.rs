@@ -14,7 +14,8 @@ use crate::state::{
 };
 use crate::theme::{
     bare_btn, bare_input, boxed, card_btn, chip, composer, hairline, icon_btn, popover_card,
-    primary_btn, question_option_btn, question_step_btn, row_btn, search_input, secondary_btn,
+    primary_btn, question_option_btn, question_skip_btn, question_step_btn, question_submit_btn,
+    row_btn, search_input, secondary_btn,
     selector_btn, send_btn, stop_btn, tab_btn, thin_scroll, Palette, MEDIUM, MONO, SEMIBOLD,
 };
 use crate::ui::icons::{icon, Icon};
@@ -60,11 +61,21 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
             );
         }
 
+        let has_pending_questions = app
+            .active_runtime()
+            .and_then(|r| r.pending_questions.as_ref())
+            .is_some();
+
         scrollable(
             container(container(items).max_width(740).width(Length::Fill))
                 .width(Length::Fill)
                 .center_x(Length::Fill)
-                .padding([22, 24]),
+                .padding(Padding {
+                    top: 22.0,
+                    right: 24.0,
+                    bottom: if has_pending_questions { 28.0 } else { 22.0 },
+                    left: 24.0,
+                }),
         )
         .height(Length::Fill)
         .width(Length::Fill)
@@ -1110,7 +1121,7 @@ fn composer_box<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
             container(perm_col)
                 .padding([10, 14])
                 .width(Length::Fill)
-                .style(boxed(p.surface, p.accent, 12.0)),
+                .style(boxed(p.surface, p.input_border, 12.0)),
         );
     }
 
@@ -1194,6 +1205,7 @@ fn composer_box<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
     stack_col = stack_col.push(card);
 
     // Orca-style metadata strip directly below the floating composer.
+    // Account status lives exclusively in the bottom status_bar to avoid duplication.
     let proj_name = app
         .active_project()
         .map(|pr| pr.name.as_str())
@@ -1202,11 +1214,6 @@ fn composer_box<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         .active_conversation()
         .and_then(|c| c.worktree_branch.as_deref())
         .unwrap_or("local");
-    let account_label = if !app.agy_families.is_empty() {
-        "Conta Google"
-    } else {
-        "Entrar com Google"
-    };
 
     let meta_strip = row![
         row![
@@ -1221,17 +1228,6 @@ fn composer_box<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         .spacing(5)
         .align_y(Alignment::Center),
         horizontal_space(),
-        button(
-            row![
-                icon(Icon::User, 11.5, p.muted),
-                text(account_label).size(11).color(p.muted),
-            ]
-            .spacing(4)
-            .align_y(Alignment::Center),
-        )
-        .padding([2, 6])
-        .style(icon_btn(p))
-        .on_press(Message::SetPage(crate::model::Page::Settings)),
     ]
     .padding([2, 4])
     .width(Length::Fill)
@@ -1257,195 +1253,29 @@ fn question_bar_view<'a>(pq: &'a PendingQuestions, p: Palette) -> Element<'a, Me
     let Some(q) = pq.questions.get(q_idx) else {
         return container(column![]).into();
     };
-    let answered = pq.answered_count();
     let can_submit = pq.can_submit();
 
-    let heading = if total > 1 {
-        "PERGUNTAS DO AGENTE"
-    } else {
-        "PERGUNTA DO AGENTE"
-    };
     let mut header = row![
-        icon(Icon::HelpCircle, 13.5, p.accent),
-        text(heading).size(10.5).font(MEDIUM).color(p.accent),
-    ]
-    .spacing(6)
-    .align_y(Alignment::Center);
-
-    if total > 1 {
-        let mut steps_row = row![].spacing(4).align_y(Alignment::Center);
-        for i in 0..total {
-            let is_active = i == q_idx;
-            let is_answered = pq.is_question_answered(i);
-            let label_row = if is_answered && !is_active {
-                row![
-                    icon(Icon::Check, 10.0, p.ok),
-                    text(format!("{}", i + 1)).size(10.5).font(MEDIUM),
-                ]
-                .spacing(3)
-                .align_y(Alignment::Center)
-            } else {
-                row![text(format!("{}", i + 1)).size(10.5).font(MEDIUM)]
-                    .align_y(Alignment::Center)
-            };
-            steps_row = steps_row.push(
-                button(label_row)
-                    .padding([2, 7])
-                    .style(question_step_btn(p, is_active, is_answered))
-                    .on_press(Message::QuestionNavigate(i)),
-            );
-        }
-        header = header
-            .push(steps_row)
-            .push(text(format!("{} / {}", q_idx + 1, total)).size(10.5).color(p.muted));
-    }
-
-    let mode_label = if q.is_multi_select {
-        "Múltipla escolha"
-    } else {
-        "Escolha 1"
-    };
-    header = header
-        .push(
-            container(text(mode_label).size(10.0).font(MEDIUM).color(p.muted))
-                .padding([2, 6])
-                .style(chip(p.pill, 5.0)),
-        )
-        .push(horizontal_space())
-        .push(
-            button(icon(Icon::Close, 12.5, p.muted))
-                .padding([3, 5])
-                .style(icon_btn(p))
-                .on_press(Message::DismissQuestions),
-        );
-
-    let mut opts_col = column![].spacing(6);
-    for (opt_idx, raw_opt) in q.options.iter().enumerate() {
-        let is_selected = pq
-            .selected
-            .get(q_idx)
-            .is_some_and(|sel| sel.contains(&opt_idx));
-        let (clean_label, is_recommended) = split_recommended_prefix(raw_opt);
-        let indicator = if q.is_multi_select {
-            if is_selected {
-                icon(Icon::CheckSquare, 14.0, p.accent)
-            } else {
-                icon(Icon::Square, 14.0, p.muted)
-            }
-        } else if is_selected {
-            icon(Icon::CircleDot, 14.0, p.accent)
-        } else {
-            icon(Icon::Circle, 14.0, p.muted)
-        };
-        let num_badge = container(
-            text(format!("{}", opt_idx + 1))
-                .size(10.5)
-                .font(MONO)
-                .color(if is_selected { p.accent } else { p.muted }),
-        )
-        .padding([1, 6])
-        .style(chip(p.pill, 4.0));
-
-        let mut opt_row = row![
-            indicator,
-            num_badge,
-            text(clean_label)
-                .size(12.5)
-                .color(p.text)
-                .width(Length::Fill),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center);
-
-        if is_recommended {
-            opt_row = opt_row.push(
-                container(
-                    text("Recomendado")
-                        .size(10.0)
-                        .font(MEDIUM)
-                        .color(p.plan_text),
-                )
-                .padding([2, 7])
-                .style(chip(p.plan_bg, 5.0)),
-            );
-        }
-
-        opts_col = opts_col.push(
-            button(opt_row)
-                .width(Length::Fill)
-                .padding([7, 10])
-                .style(question_option_btn(p, is_selected))
-                .on_press(Message::QuestionSelectOption(q_idx, opt_idx)),
-        );
-    }
-
-    let other_selected = pq.other_selected.get(q_idx).copied().unwrap_or(false);
-    let other_text = pq.other_texts.get(q_idx).map(String::as_str).unwrap_or("");
-    let other_indicator = if q.is_multi_select {
-        if other_selected {
-            icon(Icon::CheckSquare, 14.0, p.accent)
-        } else {
-            icon(Icon::Square, 14.0, p.muted)
-        }
-    } else if other_selected {
-        icon(Icon::CircleDot, 14.0, p.accent)
-    } else {
-        icon(Icon::Circle, 14.0, p.muted)
-    };
-    let other_num = q.options.len() + 1;
-    let on_other_submit = if q_idx + 1 < total {
-        Message::QuestionNext
-    } else {
-        Message::SubmitQuestions
-    };
-    let other_row = row![
-        button(other_indicator)
-            .padding([2, 2])
-            .style(bare_btn(p))
-            .on_press(Message::QuestionToggleOther(q_idx)),
-        container(
-            text(format!("{}", other_num))
-                .size(10.5)
-                .font(MONO)
-                .color(if other_selected { p.accent } else { p.muted }),
-        )
-        .padding([1, 6])
-        .style(chip(p.pill, 4.0)),
-        text_input("Outro... digite sua resposta", other_text)
-            .on_input(move |s| Message::QuestionOtherChanged(q_idx, s))
-            .on_submit(on_other_submit)
-            .size(12.5)
-            .padding([2, 4])
-            .width(Length::Fill)
-            .style(bare_input(p)),
+        icon(Icon::HelpCircle, 14.5, p.muted),
+        text(&q.question)
+            .size(13.5)
+            .font(MEDIUM)
+            .color(p.text)
+            .width(Length::Fill),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
 
-    opts_col = opts_col.push(
-        container(other_row)
-            .padding([5, 10])
-            .width(Length::Fill)
-            .style(boxed(
-                if other_selected { p.plan_bg } else { p.surface },
-                if other_selected { p.accent } else { p.border },
-                8.0,
-            )),
-    );
-
-    let mut footer = row![].spacing(6).align_y(Alignment::Center);
     if total > 1 {
+        let mut steps_row = row![].spacing(2).align_y(Alignment::Center);
         let prev_btn = {
-            let b = button(
-                row![
-                    icon(Icon::ChevronLeft, 12.0, if q_idx > 0 { p.text } else { p.muted }),
-                    text("Anterior").size(11.5).color(if q_idx > 0 { p.text } else { p.muted }),
-                ]
-                .spacing(4)
-                .align_y(Alignment::Center),
-            )
-            .padding([5, 9])
-            .style(secondary_btn(p));
+            let b = button(icon(
+                Icon::ChevronLeft,
+                12.0,
+                if q_idx > 0 { p.text_2 } else { p.muted },
+            ))
+            .padding([3, 4])
+            .style(question_skip_btn(p));
             if q_idx > 0 {
                 b.on_press(Message::QuestionPrev)
             } else {
@@ -1454,85 +1284,211 @@ fn question_bar_view<'a>(pq: &'a PendingQuestions, p: Palette) -> Element<'a, Me
         };
         let next_btn = {
             let has_next = q_idx + 1 < total;
-            let b = button(
-                row![
-                    text("Próxima").size(11.5).color(if has_next { p.text } else { p.muted }),
-                    icon(Icon::ChevronRight, 12.0, if has_next { p.text } else { p.muted }),
-                ]
-                .spacing(4)
-                .align_y(Alignment::Center),
-            )
-            .padding([5, 9])
-            .style(secondary_btn(p));
+            let b = button(icon(
+                Icon::ChevronRight,
+                12.0,
+                if has_next { p.text_2 } else { p.muted },
+            ))
+            .padding([3, 4])
+            .style(question_skip_btn(p));
             if has_next {
                 b.on_press(Message::QuestionNext)
             } else {
                 b
             }
         };
-        footer = footer
-            .push(prev_btn)
-            .push(next_btn)
-            .push(
-                text(format!("{}/{} respondidas", answered, total))
-                    .size(11.0)
-                    .color(p.muted),
+        steps_row = steps_row.push(prev_btn);
+        for i in 0..total {
+            let is_active = i == q_idx;
+            let is_answered = pq.is_question_answered(i);
+            let label = if is_answered && !is_active {
+                row![
+                    icon(Icon::Check, 9.5, p.ok),
+                    text(format!("{}", i + 1)).size(10.5).font(MEDIUM),
+                ]
+                .spacing(2)
+                .align_y(Alignment::Center)
+            } else {
+                row![text(format!("{}", i + 1)).size(10.5).font(MEDIUM)].align_y(Alignment::Center)
+            };
+            steps_row = steps_row.push(
+                button(label)
+                    .padding([2, 6])
+                    .style(question_step_btn(p, is_active, is_answered))
+                    .on_press(Message::QuestionNavigate(i)),
             );
+        }
+        steps_row = steps_row.push(next_btn);
+        header = header.push(steps_row);
     }
 
-    let submit_label = if total > 1 {
-        "Enviar respostas"
+    let collapse_icon = if pq.collapsed {
+        Icon::ChevronUp
     } else {
-        "Enviar resposta"
+        Icon::ChevronDown
     };
-    let submit_btn = if can_submit {
-        button(
-            row![
-                icon(Icon::Send, 11.5, p.on_accent),
-                text(submit_label).size(12.0).font(MEDIUM),
-            ]
-            .spacing(5)
-            .align_y(Alignment::Center),
+    header = header
+        .push(
+            button(icon(collapse_icon, 13.0, p.muted))
+                .padding([3, 4])
+                .style(icon_btn(p))
+                .on_press(Message::QuestionToggleCollapse),
         )
-        .padding([6, 12])
-        .style(primary_btn(p))
-        .on_press(Message::SubmitQuestions)
+        .push(
+            button(icon(Icon::Close, 13.0, p.muted))
+                .padding([3, 4])
+                .style(icon_btn(p))
+                .on_press(Message::DismissQuestions),
+        );
+
+    if pq.collapsed {
+        return container(header)
+            .padding([10, 12])
+            .width(Length::Fill)
+            .style(boxed(p.surface, p.input_border, 12.0))
+            .into();
+    }
+
+    let mut opts_col = column![].spacing(2);
+    for (opt_idx, raw_opt) in q.options.iter().enumerate() {
+        let is_selected = pq
+            .selected
+            .get(q_idx)
+            .is_some_and(|sel| sel.contains(&opt_idx));
+        let (clean_label, is_recommended) = split_recommended_prefix(raw_opt);
+        let num_badge = container(
+            text(format!("{}", opt_idx + 1))
+                .size(10.5)
+                .font(MONO)
+                .color(if is_selected { p.plan_text } else { p.muted }),
+        )
+        .padding([1, 6])
+        .style(chip(if is_selected { p.plan_bg } else { p.pill }, 4.0));
+
+        let label_text: Element<'a, Message> = if is_recommended {
+            rich_text![
+                span("(Recomendado) ").color(p.muted),
+                span(clean_label).color(p.text),
+            ]
+            .size(12.5)
+            .width(Length::Fill)
+            .into()
+        } else {
+            text(clean_label)
+                .size(12.5)
+                .color(p.text)
+                .width(Length::Fill)
+                .into()
+        };
+
+        let mut opt_row = row![].spacing(10).align_y(Alignment::Center);
+        if q.is_multi_select {
+            opt_row = opt_row.push(if is_selected {
+                icon(Icon::CheckSquare, 13.5, p.plan_text)
+            } else {
+                icon(Icon::Square, 13.5, p.muted)
+            });
+        }
+        opt_row = opt_row.push(num_badge).push(label_text);
+
+        opts_col = opts_col.push(
+            button(opt_row)
+                .width(Length::Fill)
+                .padding([5, 6])
+                .style(question_option_btn(p, is_selected))
+                .on_press(Message::QuestionSelectOption(q_idx, opt_idx)),
+        );
+    }
+
+    let other_selected = pq.other_selected.get(q_idx).copied().unwrap_or(false);
+    let other_text = pq.other_texts.get(q_idx).map(String::as_str).unwrap_or("");
+    let other_num = q.options.len() + 1;
+    let on_other_submit = if q_idx + 1 < total {
+        Message::QuestionNext
     } else {
-        button(
-            row![
-                icon(Icon::Send, 11.5, p.muted),
-                text(submit_label).size(12.0).font(MEDIUM).color(p.muted),
-            ]
-            .spacing(5)
-            .align_y(Alignment::Center),
-        )
-        .padding([6, 12])
-        .style(secondary_btn(p))
+        Message::SubmitQuestions
     };
 
-    footer = footer
-        .push(horizontal_space())
-        .push(
-            button(text("Dispensar").size(12.0))
-                .padding([6, 10])
-                .style(secondary_btn(p))
-                .on_press(Message::DismissQuestions),
+    let submit_fg = if can_submit {
+        Color::WHITE
+    } else {
+        p.plan_text
+    };
+    let submit_btn = {
+        let b = button(
+            row![
+                text("Enviar").size(12.0).font(MEDIUM).color(submit_fg),
+                icon(Icon::CornerDownLeft, 12.0, submit_fg),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
         )
+        .padding([5, 11])
+        .style(question_submit_btn(p, can_submit));
+        if can_submit {
+            b.on_press(Message::SubmitQuestions)
+        } else {
+            b
+        }
+    };
+
+    let skip_btn = button(text("Pular").size(12.0).font(MEDIUM))
+        .padding([5, 8])
+        .style(question_skip_btn(p))
+        .on_press(Message::DismissQuestions);
+
+    let mut other_row = row![].spacing(10).align_y(Alignment::Center);
+    if q.is_multi_select {
+        other_row = other_row.push(
+            button(if other_selected {
+                icon(Icon::CheckSquare, 13.5, p.plan_text)
+            } else {
+                icon(Icon::Square, 13.5, p.muted)
+            })
+            .padding([2, 0])
+            .style(bare_btn(p))
+            .on_press(Message::QuestionToggleOther(q_idx)),
+        );
+    }
+    other_row = other_row
+        .push(
+            container(
+                text(format!("{}", other_num))
+                    .size(10.5)
+                    .font(MONO)
+                    .color(if other_selected {
+                        p.plan_text
+                    } else {
+                        p.muted
+                    }),
+            )
+            .padding([1, 6])
+            .style(chip(if other_selected { p.plan_bg } else { p.pill }, 4.0)),
+        )
+        .push(
+            text_input("Outro (digite sua resposta)", other_text)
+                .on_input(move |s| Message::QuestionOtherChanged(q_idx, s))
+                .on_submit(on_other_submit)
+                .size(12.5)
+                .padding([2, 2])
+                .width(Length::Fill)
+                .style(bare_input(p)),
+        )
+        .push(skip_btn)
         .push(submit_btn);
 
     let body = column![
         header,
-        text(&q.question).size(13.5).font(MEDIUM).color(p.text),
         container(scrollable(opts_col).height(Length::Shrink).style(thin_scroll(p)))
-            .max_height(240)
+            .max_height(220)
             .width(Length::Fill),
-        footer,
+        container(other_row).padding([2, 6]).width(Length::Fill),
     ]
-    .spacing(10);
+    .spacing(6);
 
     container(body)
-        .padding([12, 14])
+        .padding([10, 12])
         .width(Length::Fill)
-        .style(boxed(p.surface, p.accent, 12.0))
+        .style(boxed(p.surface, p.input_border, 12.0))
         .into()
 }

@@ -3197,3 +3197,18 @@ fn fleet_bucket_classification_and_toggle() {
     assert!(!app.fleet_open);
     assert_eq!(app.page, Page::Conversation);
 }
+
+#[test]
+fn acp_text_delta_dedup_prevents_replayed_full_response() {
+    let mut dst = String::new();
+    let sample = "Calculadora criada em [index.html](file:///C:/Users/marlo/Downloads/calculadora/index.html) com histórico e suporte a teclado.";
+    crate::state::acp_handlers::append_text_delta_dedup(&mut dst, sample);
+    crate::state::acp_handlers::append_text_delta_dedup(&mut dst, sample);
+    assert_eq!(dst, sample);
+
+    // Small incremental chunks must never be dropped.
+    let mut stream = String::new();
+    crate::state::acp_handlers::append_text_delta_dedup(&mut stream, "ha");
+    crate::state::acp_handlers::append_text_delta_dedup(&mut stream, "ha");
+    assert_eq!(stream, "haha");
+}

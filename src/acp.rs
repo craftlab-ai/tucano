@@ -59,6 +59,7 @@ pub struct PendingQuestions {
     pub selected: Vec<Vec<usize>>,
     pub other_selected: Vec<bool>,
     pub other_texts: Vec<String>,
+    pub collapsed: bool,
 }
 
 pub fn split_recommended_prefix(opt: &str) -> (&str, bool) {
@@ -92,6 +93,7 @@ impl PendingQuestions {
             selected: vec![Vec::new(); len],
             other_selected: vec![false; len],
             other_texts: vec![String::new(); len],
+            collapsed: false,
         }
     }
 
