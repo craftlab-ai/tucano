@@ -107,6 +107,7 @@ fn conversation_jsonl_path(state_path: &Path, conv_id: usize) -> PathBuf {
     conversations_dir(state_path).join(format!("{}.jsonl", conv_id))
 }
 
+#[allow(dead_code)]
 pub fn save_state_to(path: &Path, state: &PersistedState) -> Result<(), String> {
     write_state_json_atomic(path, state, false)
 }
@@ -180,10 +181,12 @@ pub fn load_conversation_jsonl(
         .map(|opt| opt.map(|entries| entries.into_iter().map(|(msg, _)| msg).collect()))
 }
 
+pub type PersistedMessageWithWork = (PersistedMessage, Option<PersistedWorkLog>);
+
 pub fn load_conversation_jsonl_with_work(
     state_path: &Path,
     conv_id: usize,
-) -> Result<Option<Vec<(PersistedMessage, Option<PersistedWorkLog>)>>, String> {
+) -> Result<Option<Vec<PersistedMessageWithWork>>, String> {
     let target = conversation_jsonl_path(state_path, conv_id);
     if !target.exists() {
         return Ok(None);
