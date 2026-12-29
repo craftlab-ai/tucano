@@ -549,7 +549,9 @@ pub enum Message {
     McpCommandChanged(String),
     McpArgsChanged(String),
     McpUrlChanged(String),
+    #[cfg_attr(not(test), allow(dead_code))]
     McpKvChanged(String),
+    McpKvAction(text_editor::Action),
     SaveMcpServer,
     ToggleMcpServer(usize),
     DeleteMcpServer(usize),
@@ -729,6 +731,7 @@ pub struct TucanoApp {
     pub mcp_args_input: String,
     pub mcp_url_input: String,
     pub mcp_kv_input: String,
+    pub mcp_kv_content: text_editor::Content,
     pub mcp_error: Option<String>,
 
     // Scheduled Tasks (Cron)
@@ -1112,6 +1115,7 @@ impl TucanoApp {
             mcp_args_input: String::new(),
             mcp_url_input: String::new(),
             mcp_kv_input: String::new(),
+            mcp_kv_content: text_editor::Content::new(),
             mcp_error: None,
             scheduled_tasks,
             cron_form_open: false,
@@ -4015,6 +4019,7 @@ impl TucanoApp {
                 self.mcp_args_input.clear();
                 self.mcp_url_input.clear();
                 self.mcp_kv_input.clear();
+                self.mcp_kv_content = text_editor::Content::new();
                 self.mcp_error = None;
             }
             Message::EditMcpServer(id) => {
@@ -4030,6 +4035,7 @@ impl TucanoApp {
                             self.mcp_args_input = join_args(&args);
                             self.mcp_url_input.clear();
                             self.mcp_kv_input = format_kv_lines(&env);
+                            self.mcp_kv_content = text_editor::Content::with_text(&self.mcp_kv_input);
                         }
                         McpTransport::Http { url, headers } => {
                             self.mcp_transport_is_http = true;
@@ -4037,6 +4043,7 @@ impl TucanoApp {
                             self.mcp_args_input.clear();
                             self.mcp_url_input = url;
                             self.mcp_kv_input = format_kv_lines(&headers);
+                            self.mcp_kv_content = text_editor::Content::with_text(&self.mcp_kv_input);
                         }
                     }
                 }
@@ -4066,7 +4073,12 @@ impl TucanoApp {
                 self.mcp_error = None;
             }
             Message::McpKvChanged(v) => {
+                self.mcp_kv_content = text_editor::Content::with_text(&v);
                 self.mcp_kv_input = v;
+            }
+            Message::McpKvAction(action) => {
+                self.mcp_kv_content.perform(action);
+                self.mcp_kv_input = self.mcp_kv_content.text();
             }
             Message::SaveMcpServer => {
                 let transport = if self.mcp_transport_is_http {

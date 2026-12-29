@@ -1,7 +1,8 @@
 use std::path::PathBuf;
 
 use iced::widget::{
-    button, column, container, horizontal_space, progress_bar, row, scrollable, text, text_input,
+    button, column, container, horizontal_space, progress_bar, row, scrollable, text, text_editor,
+    text_input,
 };
 use iced::{Alignment, Border, Element, Length};
 
@@ -13,8 +14,8 @@ use crate::state::{
     CustomizationScope, Message, TucanoApp,
 };
 use crate::theme::{
-    bare_input, boxed, chip, primary_btn, search_input, secondary_btn, tab_btn, thin_scroll,
-    Palette, MEDIUM, MONO, SEMIBOLD,
+    bare_input, boxed, chip, code_editor, primary_btn, search_input, secondary_btn, tab_btn,
+    thin_scroll, Palette, MEDIUM, MONO, SEMIBOLD,
 };
 use crate::ui::icons::{icon, Icon};
 
@@ -983,15 +984,14 @@ fn mcp_settings_card<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message>
                         .on_input(Message::McpUrlChanged),
                 )
                 .push(
-                    text_input(
-                        "Cabeçalhos opcionais (ex.: Authorization=Bearer token)",
-                        &app.mcp_kv_input,
-                    )
-                    .size(12)
-                    .font(MONO)
-                    .padding([7, 10])
-                    .style(search_input(p))
-                    .on_input(Message::McpKvChanged),
+                    text_editor(&app.mcp_kv_content)
+                        .placeholder("Cabeçalhos opcionais, um por linha (ex.: Authorization=Bearer token)")
+                        .size(12)
+                        .font(MONO)
+                        .padding([7, 10])
+                        .height(Length::Fixed(68.0))
+                        .style(code_editor(p, 0.25))
+                        .on_action(Message::McpKvAction),
                 );
         } else {
             form = form
@@ -1015,15 +1015,14 @@ fn mcp_settings_card<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message>
                     .on_input(Message::McpArgsChanged),
                 )
                 .push(
-                    text_input(
-                        "Variáveis de ambiente opcionais (CHAVE=VALOR)",
-                        &app.mcp_kv_input,
-                    )
-                    .size(12)
-                    .font(MONO)
-                    .padding([7, 10])
-                    .style(search_input(p))
-                    .on_input(Message::McpKvChanged),
+                    text_editor(&app.mcp_kv_content)
+                        .placeholder("Variáveis de ambiente opcionais, uma por linha (CHAVE=VALOR)")
+                        .size(12)
+                        .font(MONO)
+                        .padding([7, 10])
+                        .height(Length::Fixed(68.0))
+                        .style(code_editor(p, 0.25))
+                        .on_action(Message::McpKvAction),
                 );
         }
 
