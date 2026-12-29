@@ -237,7 +237,7 @@ pub fn center_header<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message>
         .height(36)
         .padding([0, 10])
         .align_y(Alignment::Center)
-        .style(fill(p.bg))
+        .style(fill(p.shell_frame))
         .into()
 }
 
@@ -282,7 +282,7 @@ pub fn page_header<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
     .height(40)
     .padding([0, 14])
     .align_y(Alignment::Center)
-    .style(fill(p.bg))
+    .style(fill(p.shell_frame))
     .into()
 }
 

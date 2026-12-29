@@ -76,13 +76,13 @@ impl Palette {
     pub fn of(mode: ThemeMode) -> Self {
         match mode {
             ThemeMode::Dark => Self {
-                shell_frame: hex(0x131417),
-                bg: hex(0x0B0C0E),
-                sidebar: hex(0x131417),
-                panel: hex(0x0E0F12),
-                surface: hex(0x16171B),
-                hover: hex(0x1E2026),
-                pill: hex(0x23252C),
+                shell_frame: hex(0x010409),
+                bg: hex(0x15181B),
+                sidebar: hex(0x010409),
+                panel: hex(0x171A1E),
+                surface: hex(0x1E2124),
+                hover: hex(0x22252A),
+                pill: hex(0x373A3E),
                 border: Color {
                     r: 1.0,
                     g: 1.0,
@@ -93,18 +93,18 @@ impl Palette {
                     r: 1.0,
                     g: 1.0,
                     b: 1.0,
-                    a: 0.14,
+                    a: 0.12,
                 },
                 hairline: Color {
                     r: 1.0,
                     g: 1.0,
                     b: 1.0,
-                    a: 0.06,
+                    a: 0.07,
                 },
-                text: hex(0xE8EAED),
-                text_2: hex(0xC4C7C5),
-                muted: hex(0x9AA0A6),
-                code_bg: hex(0x1F2126),
+                text: hex(0xF0F3F6),
+                text_2: hex(0xCBCED1),
+                muted: hex(0x7A828E),
+                code_bg: hex(0x0D1015),
                 code_text: hex(0xC3CEE0),
                 badge_bg: hex(0x3A3112),
                 badge_text: hex(0xF6C945),
@@ -223,14 +223,14 @@ pub fn worktree_card_btn(
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, s| {
         let (bg, line) = if active {
-            (p.surface, p.input_border)
+            (p.panel, p.input_border)
         } else if matches!(s, button::Status::Hovered | button::Status::Pressed) {
             (p.hover, p.border)
         } else {
             (
                 Color {
                     a: 0.45,
-                    ..p.surface
+                    ..p.panel
                 },
                 Color::TRANSPARENT,
             )

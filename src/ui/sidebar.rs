@@ -79,7 +79,7 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
             .padding([4, 8])
             .width(Length::Fill)
             .style(boxed(
-                p.surface,
+                p.code_bg,
                 if search_active { p.input_border } else { p.border },
                 8.0,
             )),
