@@ -39,7 +39,7 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         row![
             tabs_strip,
             button(icon_box(Icon::Close, SIZE_SM, 24.0, p.muted))
-                .padding([5, 6])
+                .padding(0)
                 .style(icon_btn(p))
                 .on_press(Message::TogglePanel),
         ]

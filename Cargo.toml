@@ -1,6 +1,6 @@
 [package]
 name = "tucano"
-version = "0.15.3"
+version = "0.15.4"
 edition = "2021"
 description = "Tucano — IDE agêntico 100% Rust com motor ACP oficial do Antigravity (agy)"
 default-run = "tucano"

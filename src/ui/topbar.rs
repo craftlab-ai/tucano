@@ -126,59 +126,35 @@ pub fn center_header<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message>
         );
     }
 
-    let fork_btn = button(
-        row![
-            icon(Icon::Fork, SIZE_SM, p.muted),
-            text("Fork").size(11.5).wrapping(text::Wrapping::None),
-        ]
-        .spacing(5)
-        .align_y(Alignment::Center),
-    )
-    .height(26)
-    .padding([0, 8])
-    .style(pill_tab(p, false))
-    .on_press(Message::ForkConversation);
-
-    let fleet_btn = button(
-        row![
-            icon(Icon::List, SIZE_SM, if app.fleet_open { p.accent } else { p.muted }),
-            text("Frota").size(11.5).wrapping(text::Wrapping::None),
-        ]
-        .spacing(5)
-        .align_y(Alignment::Center),
-    )
-    .height(26)
-    .padding([0, 8])
-    .style(pill_tab(p, app.fleet_open))
-    .on_press(Message::ToggleFleet);
-
-    let overview_btn = button(
-        row![
-            icon(Icon::Overview, SIZE_SM, if app.overview_open { p.text } else { p.muted }),
-            text("Visão Geral").size(11.5).wrapping(text::Wrapping::None),
-        ]
-        .spacing(5)
-        .align_y(Alignment::Center),
-    )
-    .height(26)
-    .padding([0, 8])
-    .style(pill_tab(p, app.overview_open))
-    .on_press(Message::ToggleOverview);
-
-    let panel_btn = button(
-        row![
-            icon(Icon::PanelRight, SIZE_SM, if app.panel_open { p.text } else { p.muted }),
-            text(if app.panel_open { "Painel" } else { "Abrir painel" })
-                .size(11.5)
-                .wrapping(text::Wrapping::None),
-        ]
-        .spacing(5)
-        .align_y(Alignment::Center),
-    )
-    .height(26)
-    .padding([0, 8])
-    .style(pill_tab(p, app.panel_open))
-    .on_press(Message::TogglePanel);
+    let fork_btn = topbar_pill_btn(Icon::Fork, "Fork", p.muted, false, Message::ForkConversation, p);
+    let fleet_btn = topbar_pill_btn(
+        Icon::List,
+        "Frota",
+        if app.fleet_open { p.accent } else { p.muted },
+        app.fleet_open,
+        Message::ToggleFleet,
+        p,
+    );
+    let overview_btn = topbar_pill_btn(
+        Icon::Overview,
+        "Visão Geral",
+        if app.overview_open { p.text } else { p.muted },
+        app.overview_open,
+        Message::ToggleOverview,
+        p,
+    );
+    let panel_btn = topbar_pill_btn(
+        Icon::PanelRight,
+        if app.panel_open {
+            "Painel"
+        } else {
+            "Abrir painel"
+        },
+        if app.panel_open { p.text } else { p.muted },
+        app.panel_open,
+        Message::TogglePanel,
+        p,
+    );
 
     let theme_icon = match app.theme_mode {
         ThemeMode::Dark => Icon::Sun,
@@ -285,6 +261,33 @@ pub fn page_header<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
     .padding([0, 14])
     .align_y(Alignment::Center)
     .style(fill(p.shell_frame))
+    .into()
+}
+
+fn topbar_pill_btn<'a>(
+    glyph: Icon,
+    label: &'a str,
+    icon_color: iced::Color,
+    active: bool,
+    msg: Message,
+    p: Palette,
+) -> Element<'a, Message> {
+    button(
+        container(
+            row![
+                icon(glyph, SIZE_SM, icon_color),
+                text(label).size(11.5).wrapping(text::Wrapping::None),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .height(Length::Fill)
+        .align_y(Alignment::Center),
+    )
+    .height(26)
+    .padding([0, 8])
+    .style(pill_tab(p, active))
+    .on_press(msg)
     .into()
 }
 

@@ -13,6 +13,13 @@ No momento não há bugs abertos catalogados. Quando um novo problema for identi
 
 ## Bugs Corrigidos & Causa Raiz
 
+### 17. Botões `pill_tab` da topbar com texto/ícone colados no topo
+- **Data / Versão:** `2026-12-29` (`v0.15.3` → `v0.15.4`)
+- **Sintoma:** Na topbar (`Fork`, `Frota`, `Visão Geral`, `Abrir painel`), o ícone e o texto ficavam colados na borda superior da pílula de `26px`, fazendo o botão do tema (`theme_btn`, que já usava `icon_box` centralizado) parecer "caído" para baixo.
+- **Causa raiz:** No `iced 0.13`, `button(content).height(26).padding([0, 8])` **não** centraliza verticalmente o `content` — ele ancora em `y = 0` quando há altura fixa. Além disso, o botão fechar do painel em `src/ui/artifact_pane.rs:41` somava `.padding([5, 6])` sobre `icon_box(..., 24.0)`.
+- **Correção & arquivos:** Extraído `topbar_pill_btn` em `src/ui/topbar.rs` envolvendo o `row!` em `container(...).height(Length::Fill).align_y(Alignment::Center)`, e alterado `.padding([5, 6])` para `.padding(0)` no botão fechar de `src/ui/artifact_pane.rs`.
+- **Prevenção / teste:** Validado com `powershell -ExecutionPolicy Bypass -File scripts/verify.ps1`. Sempre que um `button` tiver `.height(...)` fixo no `iced`, envolver seu conteúdo em `container(...).height(Length::Fill).align_y(Alignment::Center)`.
+
 ### 16. Ícones desalinhados (+2.5px na rail), stroke herdado no `SVG_PALETTE` e tamanhos fracionários
 - **Data / Versão:** `2026-12-29` (pós-`v0.15.0`)
 - **Sintoma:** Ícones da barra lateral esquerda (Activity Rail) pareciam deslocados para a direita; o ícone de paleta exibia pontos deformados/grossos; o ícone de grade parecia torto; e ícones pequenos em `topbar.rs`, `sidebar.rs`, `chat.rs`, `artifact_pane.rs`, `editor.rs` e `plugins.rs` pareciam borrados ou desproporcionais.
