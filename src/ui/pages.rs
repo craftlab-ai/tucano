@@ -17,7 +17,7 @@ use crate::theme::{
     bare_input, boxed, chip, code_editor, primary_btn, search_input, secondary_btn, tab_btn,
     thin_scroll, Palette, MEDIUM, MONO, SEMIBOLD,
 };
-use crate::ui::icons::{icon, Icon};
+use crate::ui::icons::{icon, Icon, SIZE_SM, SIZE_XS};
 
 pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
     let content: Element<'a, Message> = match app.page {
@@ -458,7 +458,7 @@ fn customization_card<'a>(item: &'a CustomizationItem, p: Palette) -> Element<'a
 
     let mut info = column![
         row![
-            icon(kind_icon, 13.5, icon_color),
+            icon(kind_icon, SIZE_SM, icon_color),
             text(&item.name).size(13).font(SEMIBOLD).color(p.text),
             container(text(scope_label).size(10.5).color(scope_fg))
                 .padding([1, 7])
@@ -690,7 +690,7 @@ fn quota_row_card<'a>(
             if let Some(reset) = fq.reset_label {
                 body = body.push(
                     row![
-                        icon(Icon::Clock, 11.5, p.muted),
+                        icon(Icon::Clock, SIZE_XS, p.muted),
                         text(reset).size(11.5).color(p.muted),
                     ]
                     .spacing(5)
@@ -718,7 +718,7 @@ fn quota_row_card<'a>(
             if let Some(reset) = fq.reset_label {
                 body = body.push(
                     row![
-                        icon(Icon::Clock, 11.5, p.muted),
+                        icon(Icon::Clock, SIZE_XS, p.muted),
                         text(reset).size(11.5).color(p.muted),
                     ]
                     .spacing(5)

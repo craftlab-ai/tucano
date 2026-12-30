@@ -9,7 +9,7 @@ use crate::theme::{
     bare_input, boxed, chip, fill, hairline, icon_btn, primary_btn, row_btn, search_input,
     secondary_btn, tab_btn, thin_scroll, Palette, MEDIUM, MONO, SEMIBOLD,
 };
-use crate::ui::icons::{icon, Icon};
+use crate::ui::icons::{icon, icon_box, Icon, SIZE_SM, SIZE_XS};
 use crate::ui::inline_prose;
 
 pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
@@ -38,7 +38,7 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
     let header = container(
         row![
             tabs_strip,
-            button(icon(Icon::Close, 13.0, p.muted))
+            button(icon_box(Icon::Close, SIZE_SM, 24.0, p.muted))
                 .padding([5, 6])
                 .style(icon_btn(p))
                 .on_press(Message::TogglePanel),
@@ -90,7 +90,7 @@ fn summary_view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
 
     let file_strip = container(
         row![
-            icon(Icon::FileText, 13.0, p.muted),
+            icon(Icon::FileText, SIZE_SM, p.muted),
             text(&art.file_name).size(12).font(MONO).color(p.muted),
         ]
         .spacing(7)
@@ -144,7 +144,7 @@ fn summary_view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         };
         let ver_card = container(
             row![
-                icon(ver_icon, 15.0, ver_fg),
+                icon(ver_icon, SIZE_SM, ver_fg),
                 column![
                     text(&v.title).size(13).font(MEDIUM).color(ver_fg),
                     text(&v.detail).size(12).color(p.text_2),
@@ -194,7 +194,7 @@ fn review_view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         header_row = header_row.push(
             button(
                 row![
-                    icon(Icon::Send, 11.0, p.on_accent),
+                    icon(Icon::Send, SIZE_XS, p.on_accent),
                     text(format!("Enviar comentários ({})", app.diff_comments.len())).size(11.0),
                 ]
                 .spacing(5)
@@ -213,7 +213,7 @@ fn review_view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
             .push(
                 button(
                     row![
-                        icon(Icon::GitMerge, 11.0, p.text),
+                        icon(Icon::GitMerge, SIZE_XS, p.text),
                         text("Criar PR").size(11.0),
                     ]
                     .spacing(4)
@@ -226,7 +226,7 @@ fn review_view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
             .push(
                 button(
                     row![
-                        icon(Icon::AlertTriangle, 11.0, p.text),
+                        icon(Icon::AlertTriangle, SIZE_XS, p.text),
                         text("CI").size(11.0),
                     ]
                     .spacing(4)
@@ -326,7 +326,7 @@ fn review_view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
                     .style(bare_input(p)),
                 button(
                     row![
-                        icon(Icon::Sparkle, 11.0, p.accent),
+                        icon(Icon::Sparkle, SIZE_XS, p.accent),
                         text("IA").size(11.0),
                     ]
                     .spacing(3)
@@ -407,7 +407,7 @@ fn review_view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
                     action_row = action_row.push(
                         button(
                             row![
-                                icon(Icon::CheckSquare, 10.5, p.text),
+                                icon(Icon::CheckSquare, SIZE_XS, p.text),
                                 text("Stage").size(10.5),
                             ]
                             .spacing(3)
@@ -446,7 +446,7 @@ fn review_view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
                         );
                 } else if !file.staged {
                     action_row = action_row.push(
-                        button(icon(Icon::Trash, 11.0, p.muted))
+                        button(icon_box(Icon::Trash, SIZE_XS, 20.0, p.muted))
                             .padding([3, 5])
                             .style(icon_btn(p))
                             .on_press(Message::GitAskDiscardFile(file.path.clone())),
@@ -505,7 +505,7 @@ fn review_view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
                                 .font(MONO)
                                 .color(fg)
                                 .width(Length::Fill),
-                            icon(Icon::MessageSquare, 10.0, p.muted),
+                            icon(Icon::MessageSquare, SIZE_XS, p.muted),
                         ]
                         .spacing(5)
                         .align_y(Alignment::Center),
@@ -542,9 +542,9 @@ fn review_view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
                         lines_col = lines_col.push(
                             container(
                                 row![
-                                    icon(Icon::MessageSquare, 11.0, p.accent),
+                                    icon(Icon::MessageSquare, SIZE_XS, p.accent),
                                     text(&c.body).size(11.0).color(p.text).width(Length::Fill),
-                                    button(icon(Icon::Close, 10.0, p.muted))
+                                    button(icon_box(Icon::Close, SIZE_XS, 18.0, p.muted))
                                         .padding([2, 4])
                                         .style(icon_btn(p))
                                         .on_press(Message::DeleteDiffComment(c.id)),
@@ -677,7 +677,7 @@ fn terminal_view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
 
             if tabs.len() > 1 {
                 item = item.push(
-                    button(icon(Icon::Close, 9.5, p.muted))
+                    button(icon_box(Icon::Close, SIZE_XS, 18.0, p.muted))
                         .padding([3, 4])
                         .style(icon_btn(p))
                         .on_press(Message::CloseTerminalTab(tab.id)),
@@ -687,7 +687,7 @@ fn terminal_view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         }
     }
     tab_row = tab_row.push(
-        button(icon(Icon::Plus, 11.0, p.text))
+        button(icon_box(Icon::Plus, SIZE_XS, 22.0, p.text))
             .padding([3, 6])
             .style(secondary_btn(p))
             .on_press(Message::NewTerminalTab),
@@ -759,11 +759,11 @@ fn terminal_view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
     }
 
     let hist_controls = row![
-        button(icon(Icon::ArrowUp, 11.5, p.muted))
+        button(icon_box(Icon::ArrowUp, SIZE_XS, 22.0, p.muted))
             .padding([4, 5])
             .style(icon_btn(p))
             .on_press(Message::TerminalHistoryPrev),
-        button(icon(Icon::ArrowDown, 11.5, p.muted))
+        button(icon_box(Icon::ArrowDown, SIZE_XS, 22.0, p.muted))
             .padding([4, 5])
             .style(icon_btn(p))
             .on_press(Message::TerminalHistoryNext),
@@ -842,7 +842,7 @@ fn browser_view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         bar_row = bar_row.push(
             button(
                 row![
-                    icon(Icon::Image, 11.0, p.text),
+                    icon(Icon::Image, SIZE_XS, p.text),
                     text("Enviar ao chat").size(11.5),
                 ]
                 .spacing(4)
@@ -972,7 +972,7 @@ fn browser_view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
                 row![
                     button(
                         row![
-                            icon(Icon::Send, 10.5, p.on_accent),
+                            icon(Icon::Send, SIZE_XS, p.on_accent),
                             text("Enviar elemento ao chat").size(11.0),
                         ]
                         .spacing(5)
@@ -1083,7 +1083,7 @@ fn files_view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
             horizontal_space(),
             button(
                 row![
-                    icon(Icon::Search, 11.5, if app.text_search_open { p.accent } else { p.muted }),
+                    icon(Icon::Search, SIZE_XS, if app.text_search_open { p.accent } else { p.muted }),
                     text("Buscar").size(11),
                 ]
                 .spacing(4)
@@ -1101,7 +1101,7 @@ fn files_view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
                 }
             })
             .on_press(Message::ToggleTextSearch),
-            button(icon(Icon::Refresh, 11.5, p.muted))
+            button(icon_box(Icon::Refresh, SIZE_XS, 22.0, p.muted))
                 .padding([4, 6])
                 .style(secondary_btn(p))
                 .on_press(Message::RefreshFiles),
@@ -1186,10 +1186,10 @@ fn files_view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
                     Icon::ChevronRight
                 };
                 row![
-                    icon(chev, 11.0, p.muted),
+                    icon(chev, SIZE_XS, p.muted),
                     icon(
                         Icon::Folder,
-                        13.0,
+                        SIZE_SM,
                         if row_item.expanded {
                             p.plan_text
                         } else {

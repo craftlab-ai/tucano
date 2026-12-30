@@ -10,7 +10,7 @@ use crate::theme::{
     boxed, chip, code_editor, fill, hairline, icon_btn, primary_btn, search_input, secondary_btn,
     tab_btn, thin_scroll, Palette, ThemeMode, MEDIUM, MONO,
 };
-use crate::ui::icons::{icon, Icon};
+use crate::ui::icons::{icon, icon_box, Icon, SIZE_XL, SIZE_XS};
 
 pub fn extension_to_syntax(path: &Path) -> &'static str {
     let ext = path
@@ -46,14 +46,14 @@ pub fn extension_to_syntax(path: &Path) -> &'static str {
 pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
     if app.editor_tabs.is_empty() {
         let mut empty_col = column![
-            icon(Icon::Code, 28.0, p.muted),
+            icon(Icon::Code, SIZE_XL, p.muted),
             text("Nenhum arquivo aberto").size(14).font(MEDIUM).color(p.text),
             text("Pressione Ctrl+P para busca rápida ou clique em um arquivo na aba Arquivos.")
                 .size(12)
                 .color(p.muted),
             button(
                 row![
-                    icon(Icon::Search, 12.0, p.text),
+                    icon(Icon::Search, SIZE_XS, p.text),
                     text("Abrir arquivo (Ctrl+P)").size(12),
                 ]
                 .spacing(6)
@@ -118,7 +118,7 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
                 .padding([4, 6])
                 .style(tab_btn(p, is_active))
                 .on_press(Message::SelectEditorTab(tab.id)),
-            button(icon(Icon::Close, 10.5, p.muted))
+            button(icon_box(Icon::Close, SIZE_XS, 20.0, p.muted))
                 .padding([4, 4])
                 .style(icon_btn(p))
                 .on_press(Message::CloseEditorTab(tab.id)),
@@ -219,7 +219,7 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         path_row = path_row.push(
             button(
                 row![
-                    icon(Icon::ExternalLink, 11.0, p.text),
+                    icon(Icon::ExternalLink, SIZE_XS, p.text),
                     text("Navegador").size(11).wrapping(text::Wrapping::None),
                 ]
                 .spacing(4)
@@ -236,7 +236,7 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
             row![
                 icon(
                     Icon::Save,
-                    11.5,
+                    SIZE_XS,
                     if active_tab.dirty {
                         p.on_accent
                     } else {
@@ -271,7 +271,7 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
     let actions_row = row![
         button(
             row![
-                icon(Icon::Sparkle, 11.0, p.text),
+                icon(Icon::Sparkle, SIZE_XS, p.text),
                 text("Enviar seleção")
                     .size(10.5)
                     .wrapping(text::Wrapping::None),
@@ -312,7 +312,7 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         .on_press(Message::LspOpenRename),
         button(
             row![
-                icon(Icon::Search, 10.5, p.text),
+                icon(Icon::Search, SIZE_XS, p.text),
                 text("Buscar Ctrl+F")
                     .size(10.5)
                     .wrapping(text::Wrapping::None),
@@ -381,7 +381,7 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         meta_left = meta_left.push(
             button(
                 row![
-                    icon(Icon::AlertTriangle, 10.5, diag_color),
+                    icon(Icon::AlertTriangle, SIZE_XS, diag_color),
                     text(format!("{}E · {}W", err_count, warn_count))
                         .size(10.0)
                         .font(MONO)
@@ -478,7 +478,7 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         };
         let find_bar = container(
             row![
-                icon(Icon::Search, 12.0, p.muted),
+                icon(Icon::Search, SIZE_XS, p.muted),
                 iced::widget::text_input("Buscar no arquivo (Ctrl+F)...", &app.editor_find_query)
                     .id(editor_find_input_id())
                     .on_input(Message::EditorFindQueryChanged)
@@ -493,15 +493,15 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
                     .font(MONO)
                     .color(p.muted)
                     .wrapping(text::Wrapping::None),
-                button(icon(Icon::ArrowUp, 11.5, p.text))
+                button(icon_box(Icon::ArrowUp, SIZE_XS, 22.0, p.text))
                     .padding([4, 5])
                     .style(secondary_btn(p))
                     .on_press(Message::EditorFindPrev),
-                button(icon(Icon::ArrowDown, 11.5, p.text))
+                button(icon_box(Icon::ArrowDown, SIZE_XS, 22.0, p.text))
                     .padding([4, 5])
                     .style(secondary_btn(p))
                     .on_press(Message::EditorFindNext),
-                button(icon(Icon::Close, 11.5, p.muted))
+                button(icon_box(Icon::Close, SIZE_XS, 22.0, p.muted))
                     .padding([4, 5])
                     .style(icon_btn(p))
                     .on_press(Message::CloseEditorFind),
@@ -560,7 +560,7 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
                 ]
                 .spacing(3)
                 .width(Length::Fill),
-                button(icon(Icon::Close, 11.0, p.muted))
+                button(icon_box(Icon::Close, SIZE_XS, 20.0, p.muted))
                     .padding([2, 4])
                     .style(icon_btn(p))
                     .on_press(Message::LspDismissPopups),
@@ -584,7 +584,7 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
                     .font(MEDIUM)
                     .color(p.badge_text),
                 horizontal_space(),
-                button(icon(Icon::Close, 10.5, p.muted))
+                button(icon_box(Icon::Close, SIZE_XS, 20.0, p.muted))
                     .padding([2, 4])
                     .style(icon_btn(p))
                     .on_press(Message::LspDismissPopups),
@@ -634,7 +634,7 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         };
         let confirm_bar = container(
             row![
-                icon(Icon::AlertTriangle, 12.5, p.accent),
+                icon(Icon::AlertTriangle, SIZE_XS, p.accent),
                 text(prompt).size(11.5).color(p.text).width(Length::Fill),
                 button(text("Descartar").size(11.0).color(p.minus))
                     .padding([3, 9])
@@ -670,7 +670,7 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
             diag_list = diag_list.push(
                 container(
                     row![
-                        icon(Icon::AlertTriangle, 12.0, sev_color),
+                        icon(Icon::AlertTriangle, SIZE_XS, sev_color),
                         text(format!("{}:{}", d.line, d.col))
                             .size(10.5)
                             .font(MONO)
@@ -710,7 +710,7 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
                 .font(MEDIUM)
                 .color(p.muted),
             horizontal_space(),
-            button(icon(Icon::Close, 11.0, p.muted))
+            button(icon_box(Icon::Close, SIZE_XS, 20.0, p.muted))
                 .padding([2, 4])
                 .style(icon_btn(p))
                 .on_press(Message::ToggleEditorProblems),

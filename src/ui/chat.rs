@@ -18,7 +18,7 @@ use crate::theme::{
     row_btn, search_input, secondary_btn,
     selector_btn, send_btn, stop_btn, tab_btn, thin_scroll, Palette, MEDIUM, MONO, SEMIBOLD,
 };
-use crate::ui::icons::{icon, Icon};
+use crate::ui::icons::{icon, icon_box, Icon, SIZE_LG, SIZE_MD, SIZE_SM, SIZE_XS};
 use crate::ui::markdown;
 
 pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
@@ -53,7 +53,7 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         if app.is_active_running() {
             items = items.push(
                 row![
-                    icon(Icon::Sparkle, 13.0, p.accent),
+                    icon(Icon::Sparkle, SIZE_SM, p.accent),
                     text("Antigravity trabalhando...").size(12.5).color(p.muted),
                 ]
                 .spacing(7)
@@ -137,7 +137,7 @@ fn empty_state<'a>(
     ]
     .spacing(8);
 
-    let icon_badge = container(icon(Icon::MessageSquare, 20.0, p.text_2))
+    let icon_badge = container(icon(Icon::MessageSquare, SIZE_LG, p.text_2))
         .width(46)
         .height(46)
         .center_x(46)
@@ -242,7 +242,7 @@ fn view_message<'a>(
                         ))
                         .size(12.5)
                         .color(p.muted),
-                        icon(arrow, 12.0, p.muted),
+                        icon(arrow, SIZE_XS, p.muted),
                     ]
                     .spacing(5)
                     .align_y(Alignment::Center),
@@ -317,7 +317,7 @@ fn view_message<'a>(
                     let art_card = button(
                         column![
                             row![
-                                icon(Icon::FileText, 14.0, p.plan_text),
+                                icon(Icon::FileText, SIZE_SM, p.plan_text),
                                 text(&art.title).size(13.5).font(MEDIUM).color(p.text),
                             ]
                             .spacing(7)
@@ -354,7 +354,7 @@ fn view_message<'a>(
                             horizontal_space(),
                             button(
                                 row![
-                                    icon(Icon::PanelRight, 13.0, p.text),
+                                    icon(Icon::PanelRight, SIZE_SM, p.text),
                                     text("Revisão").size(12),
                                 ]
                                 .spacing(6)
@@ -385,7 +385,7 @@ fn view_message<'a>(
                 row![
                     icon(
                         if is_copied { Icon::Check } else { Icon::Copy },
-                        11.5,
+                        SIZE_XS,
                         if is_copied { p.ok } else { p.muted },
                     ),
                     text(if is_copied { "Copiado" } else { "Copiar" })
@@ -401,7 +401,7 @@ fn view_message<'a>(
 
             let fork_btn = button(
                 row![
-                    icon(Icon::Fork, 11.5, p.muted),
+                    icon(Icon::Fork, SIZE_XS, p.muted),
                     text("Fork").size(11.5).color(p.muted),
                 ]
                 .spacing(4)
@@ -415,7 +415,7 @@ fn view_message<'a>(
                 row![
                     icon(
                         Icon::Refresh,
-                        11.5,
+                        SIZE_XS,
                         if can_resend { p.muted } else { p.border },
                     ),
                     text("Reenviar")
@@ -511,7 +511,7 @@ fn overview_overlay<'a>(
         text("VISÃO GERAL").size(10.5).font(MEDIUM).color(p.muted),
         button(
             row![
-                icon(Icon::FileText, 13.0, p.muted),
+                icon(Icon::FileText, SIZE_SM, p.muted),
                 text("Revisão").size(12.5).color(p.text),
                 horizontal_space(),
                 text(
@@ -548,7 +548,7 @@ fn overview_overlay<'a>(
             artifacts_col = artifacts_col.push(
                 button(
                     row![
-                        icon(Icon::FileText, 13.0, p.plan_text),
+                        icon(Icon::FileText, SIZE_SM, p.plan_text),
                         text(&art.title).size(12).color(p.text),
                     ]
                     .spacing(7)
@@ -598,7 +598,7 @@ fn overview_row<'a>(
     let active = app.panel_open && app.panel_tab == tab;
     button(
         row![
-            icon(glyph, 13.0, p.muted),
+            icon(glyph, SIZE_SM, p.muted),
             text(label).size(12.5).color(p.text),
         ]
         .spacing(7)
@@ -618,7 +618,7 @@ fn model_picker_overlay<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Messa
             .padding([6, 10])
             .size(12.5)
             .style(search_input(p)),
-        button(icon(Icon::Refresh, 13.0, p.muted))
+        button(icon_box(Icon::Refresh, SIZE_SM, 24.0, p.muted))
             .padding([6, 8])
             .style(icon_btn(p))
             .on_press(Message::RefreshAgy),
@@ -638,14 +638,14 @@ fn model_picker_overlay<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Messa
         let selected = idx == app.agy_selected_family;
         let item = button(
             row![
-                icon(Icon::Sparkle, 12.0, if selected { p.accent } else { p.muted }),
+                icon(Icon::Sparkle, SIZE_XS, if selected { p.accent } else { p.muted }),
                 text(&fam.name)
                     .size(12.5)
                     .font(if selected { MEDIUM } else { iced::Font::DEFAULT })
                     .color(if selected { p.text } else { p.text_2 }),
                 horizontal_space(),
                 if selected {
-                    icon(Icon::Check, 13.0, p.accent)
+                    icon(Icon::Check, SIZE_SM, p.accent)
                 } else {
                     container(text("")).width(13).into()
                 },
@@ -752,7 +752,7 @@ fn context_menu_overlay<'a>(p: Palette) -> Element<'a, Message> {
     let menu_item = |ic: Icon, label: &'static str, msg: Message| -> Element<'a, Message> {
         button(
             row![
-                icon(ic, 14.5, p.text_2),
+                icon(ic, SIZE_SM, p.text_2),
                 text(label).size(13.0).color(p.text),
             ]
             .spacing(10)
@@ -824,16 +824,19 @@ fn composer_box<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
     .size(13.5)
     .style(bare_input(p));
 
-    let attach_btn = button(icon(
+    let attach_btn = button(icon_box(
         Icon::Plus,
-        15.5,
+        SIZE_MD,
+        30.0,
         if app.context_menu_open {
             p.text
         } else {
             p.muted
         },
     ))
-    .padding([6, 8])
+    .width(30)
+    .height(30)
+    .padding(0)
     .style(tab_btn(p, app.context_menu_open))
     .on_press(Message::ToggleContextMenu);
 
@@ -844,7 +847,7 @@ fn composer_box<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
     if let Some(eff) = effort_opt {
         model_row = model_row.push(text(eff).size(12.0).color(p.muted));
     }
-    model_row = model_row.push(icon(Icon::ChevronDown, 12.0, p.muted));
+    model_row = model_row.push(icon(Icon::ChevronDown, SIZE_XS, p.muted));
 
     let model_btn = button(model_row)
         .padding([5, 9])
@@ -859,7 +862,7 @@ fn composer_box<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
 
     let mode_btn = button(
         row![
-            icon(Icon::Shield, 13.5, shield_color),
+            icon(Icon::Shield, SIZE_SM, shield_color),
             text(app.mode.label()).size(12.0).font(MEDIUM).color(p.text_2),
         ]
         .spacing(5)
@@ -871,7 +874,7 @@ fn composer_box<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
 
     let send_el: Element<'a, Message> = if running {
         let stop_button =
-            button(container(icon(Icon::Stop, 11.5, p.stop_fg)).center(Length::Fill))
+            button(container(icon(Icon::Stop, SIZE_XS, p.stop_fg)).center(Length::Fill))
                 .width(30)
                 .height(30)
                 .padding(0)
@@ -881,7 +884,7 @@ fn composer_box<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         if has_text {
             let queue_btn = button(
                 row![
-                    icon(Icon::ArrowUp, 12.0, p.accent),
+                    icon(Icon::ArrowUp, SIZE_XS, p.accent),
                     text("Enfileirar").size(11.5).font(MEDIUM).color(p.accent),
                 ]
                 .spacing(4)
@@ -899,7 +902,7 @@ fn composer_box<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
             stop_button.into()
         }
     } else if can_send {
-        button(container(icon(Icon::ArrowUp, 14.0, p.on_accent)).center(Length::Fill))
+        button(container(icon(Icon::ArrowUp, SIZE_SM, p.on_accent)).center(Length::Fill))
             .width(30)
             .height(30)
             .padding(0)
@@ -907,7 +910,7 @@ fn composer_box<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
             .on_press(Message::SendPrompt)
             .into()
     } else {
-        button(container(icon(Icon::ArrowUp, 14.0, p.muted)).center(Length::Fill))
+        button(container(icon(Icon::ArrowUp, SIZE_SM, p.muted)).center(Length::Fill))
             .width(30)
             .height(30)
             .padding(0)
@@ -935,8 +938,8 @@ fn composer_box<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
                     row![
                         image(img.handle.clone()).width(36).height(28),
                         text(&img.name).size(10.5).color(p.text_2),
-                        button(icon(Icon::Close, 10.0, p.muted))
-                            .padding([2, 3])
+                        button(icon_box(Icon::Close, SIZE_XS, 18.0, p.muted))
+                            .padding(0)
                             .style(icon_btn(p))
                             .on_press(Message::RemoveComposerImage(img.id)),
                     ]
@@ -950,7 +953,7 @@ fn composer_box<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         for (idx, m) in app.composer_mentions.iter().enumerate() {
             let mut chip_row = row![].spacing(4).align_y(Alignment::Center);
             if matches!(m, MentionTarget::Directory(..)) {
-                chip_row = chip_row.push(icon(Icon::Folder, 11.0, p.plan_text));
+                chip_row = chip_row.push(icon(Icon::Folder, SIZE_XS, p.plan_text));
             }
             chip_row = chip_row
                 .push(
@@ -960,8 +963,8 @@ fn composer_box<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
                         .color(p.plan_text),
                 )
                 .push(
-                    button(icon(Icon::Close, 10.0, p.muted))
-                        .padding([1, 2])
+                    button(icon_box(Icon::Close, SIZE_XS, 18.0, p.muted))
+                        .padding(0)
                         .style(icon_btn(p))
                         .on_press(Message::RemoveComposerMention(idx)),
                 );
@@ -1140,7 +1143,7 @@ fn composer_box<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         let count = queued.len();
         let preview = preview_queued_prompt(queued.front().map(String::as_str).unwrap_or(""));
         let mut queue_row = row![
-            icon(Icon::Clock, 12.5, p.accent),
+            icon(Icon::Clock, SIZE_XS, p.accent),
             text(format!("Na fila ({}): {}", count, preview))
                 .size(12.0)
                 .color(p.text_2),
@@ -1153,7 +1156,7 @@ fn composer_box<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
             queue_row = queue_row.push(
                 button(
                     row![
-                        icon(Icon::Send, 11.0, p.accent),
+                        icon(Icon::Send, SIZE_XS, p.accent),
                         text("Enviar").size(11.5).color(p.accent),
                     ]
                     .spacing(4)
@@ -1182,7 +1185,7 @@ fn composer_box<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
             queue_row = queue_row.push(
                 button(
                     row![
-                        icon(Icon::Close, 11.0, p.muted),
+                        icon(Icon::Close, SIZE_XS, p.muted),
                         text("Remover").size(11.5).color(p.muted),
                     ]
                     .spacing(4)
@@ -1217,9 +1220,9 @@ fn composer_box<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
 
     let meta_strip = row![
         row![
-            icon(Icon::Folder, 11.5, p.muted),
+            icon(Icon::Folder, SIZE_XS, p.muted),
             text(proj_name).size(11).color(p.muted),
-            icon(Icon::GitBranch, 11.5, p.muted),
+            icon(Icon::GitBranch, SIZE_XS, p.muted),
             text(wt_branch.strip_prefix("tucano/").unwrap_or(wt_branch))
                 .size(11)
                 .font(MONO)
@@ -1256,7 +1259,7 @@ fn question_bar_view<'a>(pq: &'a PendingQuestions, p: Palette) -> Element<'a, Me
     let can_submit = pq.can_submit();
 
     let mut header = row![
-        icon(Icon::HelpCircle, 14.5, p.muted),
+        icon(Icon::HelpCircle, SIZE_SM, p.muted),
         text(&q.question)
             .size(13.5)
             .font(MEDIUM)
@@ -1303,7 +1306,7 @@ fn question_bar_view<'a>(pq: &'a PendingQuestions, p: Palette) -> Element<'a, Me
             let is_answered = pq.is_question_answered(i);
             let label = if is_answered && !is_active {
                 row![
-                    icon(Icon::Check, 9.5, p.ok),
+                    icon(Icon::Check, SIZE_XS, p.ok),
                     text(format!("{}", i + 1)).size(10.5).font(MEDIUM),
                 ]
                 .spacing(2)
@@ -1329,14 +1332,14 @@ fn question_bar_view<'a>(pq: &'a PendingQuestions, p: Palette) -> Element<'a, Me
     };
     header = header
         .push(
-            button(icon(collapse_icon, 13.0, p.muted))
-                .padding([3, 4])
+            button(icon_box(collapse_icon, SIZE_SM, 22.0, p.muted))
+                .padding(0)
                 .style(icon_btn(p))
                 .on_press(Message::QuestionToggleCollapse),
         )
         .push(
-            button(icon(Icon::Close, 13.0, p.muted))
-                .padding([3, 4])
+            button(icon_box(Icon::Close, SIZE_SM, 22.0, p.muted))
+                .padding(0)
                 .style(icon_btn(p))
                 .on_press(Message::DismissQuestions),
         );
@@ -1384,9 +1387,9 @@ fn question_bar_view<'a>(pq: &'a PendingQuestions, p: Palette) -> Element<'a, Me
         let mut opt_row = row![].spacing(10).align_y(Alignment::Center);
         if q.is_multi_select {
             opt_row = opt_row.push(if is_selected {
-                icon(Icon::CheckSquare, 13.5, p.plan_text)
+                icon(Icon::CheckSquare, SIZE_SM, p.plan_text)
             } else {
-                icon(Icon::Square, 13.5, p.muted)
+                icon(Icon::Square, SIZE_SM, p.muted)
             });
         }
         opt_row = opt_row.push(num_badge).push(label_text);
@@ -1418,7 +1421,7 @@ fn question_bar_view<'a>(pq: &'a PendingQuestions, p: Palette) -> Element<'a, Me
         let b = button(
             row![
                 text("Enviar").size(12.0).font(MEDIUM).color(submit_fg),
-                icon(Icon::CornerDownLeft, 12.0, submit_fg),
+                icon(Icon::CornerDownLeft, SIZE_XS, submit_fg),
             ]
             .spacing(5)
             .align_y(Alignment::Center),
@@ -1441,9 +1444,9 @@ fn question_bar_view<'a>(pq: &'a PendingQuestions, p: Palette) -> Element<'a, Me
     if q.is_multi_select {
         other_row = other_row.push(
             button(if other_selected {
-                icon(Icon::CheckSquare, 13.5, p.plan_text)
+                icon(Icon::CheckSquare, SIZE_SM, p.plan_text)
             } else {
-                icon(Icon::Square, 13.5, p.muted)
+                icon(Icon::Square, SIZE_SM, p.muted)
             })
             .padding([2, 0])
             .style(bare_btn(p))

@@ -18,7 +18,7 @@ use crate::theme::{
     bare_input, boxed, chip, icon_btn, primary_btn, search_input, secondary_btn, selector_btn,
     tab_btn, thin_scroll, Palette, MEDIUM, MONO, SEMIBOLD,
 };
-use crate::ui::icons::{icon, Icon};
+use crate::ui::icons::{icon, icon_box, Icon, SIZE_LG, SIZE_SM, SIZE_XL, SIZE_XS};
 
 const GRID_COLUMNS: usize = 3;
 
@@ -49,14 +49,14 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         .align_y(Alignment::Center),
         horizontal_space(),
         button(
-            row![icon(Icon::Plus, 13.0, p.on_accent), text("Adicionar plugin").size(12).wrapping(text::Wrapping::None)]
+            row![icon(Icon::Plus, SIZE_SM, p.on_accent), text("Adicionar plugin").size(12).wrapping(text::Wrapping::None)]
                 .spacing(6)
                 .align_y(Alignment::Center),
         )
         .padding([6, 12])
         .style(primary_btn(p))
         .on_press(Message::TogglePluginForm),
-        button(icon(Icon::Refresh, 14.0, p.muted))
+        button(icon_box(Icon::Refresh, SIZE_SM, 26.0, p.muted))
             .padding([6, 7])
             .style(secondary_btn(p))
             .on_press(Message::RefreshPlugins),
@@ -98,7 +98,7 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
 
     let search_box = container(
         row![
-            icon(Icon::Search, 14.0, p.muted),
+            icon(Icon::Search, SIZE_SM, p.muted),
             text_input("Pesquisar plugins", &app.plugin_search)
                 .on_input(Message::PluginSearchChanged)
                 .padding([5, 4])
@@ -142,7 +142,7 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         let border = if active { p.accent } else { p.hairline };
         let pill = button(
             row![
-                icon(category_icon(cat), 13.0, fg),
+                icon(category_icon(cat), SIZE_SM, fg),
                 text(cat.label())
                     .size(12)
                     .font(if active { MEDIUM } else { iced::Font::DEFAULT })
@@ -209,7 +209,7 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
                     .size(11.5)
                     .color(p.text_2)
                     .wrapping(text::Wrapping::None),
-                icon(Icon::ChevronDown, 12.0, p.muted),
+                icon(Icon::ChevronDown, SIZE_XS, p.muted),
             ]
             .spacing(5)
             .align_y(Alignment::Center),
@@ -231,7 +231,7 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
                 row![
                     text(notice).size(12).color(p.ok),
                     horizontal_space(),
-                    button(icon(Icon::Close, 12.0, p.muted))
+                    button(icon_box(Icon::Close, SIZE_XS, 20.0, p.muted))
                         .padding(2)
                         .style(icon_btn(p))
                         .on_press(Message::ClearPluginNotice),
@@ -265,7 +265,7 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         content = content.push(
             container(
                 column![
-                    icon(Icon::Grid, 22.0, p.muted),
+                    icon(Icon::Grid, SIZE_XL, p.muted),
                     text(empty_msg).size(12.5).color(p.muted),
                     row![
                         button(text("Criar plugin local").size(12).wrapping(text::Wrapping::None))
@@ -345,7 +345,7 @@ fn add_plugin_form<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
                     .font(SEMIBOLD)
                     .color(p.text),
                 horizontal_space(),
-                button(icon(Icon::Close, 13.0, p.muted))
+                button(icon_box(Icon::Close, SIZE_SM, 24.0, p.muted))
                     .padding(3)
                     .style(icon_btn(p))
                     .on_press(Message::TogglePluginForm),
@@ -393,7 +393,7 @@ fn add_plugin_form<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
 
 fn plugin_card<'a>(pl: &'a PluginEntry, p: Palette) -> Element<'a, Message> {
     let accent = category_color(pl.category, p);
-    let thumb = container(icon(category_icon(pl.category), 18.0, accent))
+    let thumb = container(icon(category_icon(pl.category), SIZE_LG, accent))
         .width(Length::Fixed(52.0))
         .height(Length::Fixed(40.0))
         .center_x(52.0)
@@ -415,7 +415,7 @@ fn plugin_card<'a>(pl: &'a PluginEntry, p: Palette) -> Element<'a, Message> {
     .align_y(Alignment::Center);
 
     if pl.verified {
-        title_row = title_row.push(icon(Icon::Check, 11.5, p.accent));
+        title_row = title_row.push(icon(Icon::Check, SIZE_XS, p.accent));
     }
 
     if let Some(ver) = &pl.version {

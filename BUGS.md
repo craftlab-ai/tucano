@@ -13,6 +13,13 @@ No momento não há bugs abertos catalogados. Quando um novo problema for identi
 
 ## Bugs Corrigidos & Causa Raiz
 
+### 16. Ícones desalinhados (+2.5px na rail), stroke herdado no `SVG_PALETTE` e tamanhos fracionários
+- **Data / Versão:** `2026-12-29` (pós-`v0.15.0`)
+- **Sintoma:** Ícones da barra lateral esquerda (Activity Rail) pareciam deslocados para a direita; o ícone de paleta exibia pontos deformados/grossos; o ícone de grade parecia torto; e ícones pequenos em `topbar.rs`, `sidebar.rs`, `chat.rs`, `artifact_pane.rs`, `editor.rs` e `plugins.rs` pareciam borrados ou desproporcionais.
+- **Causa raiz:** (a) Em `src/ui/rail.rs`, o indicador lateral de `2px` + `spacing(3)` dentro do `row!` empurrava o botão `30×30` `+2.5px` para fora do eixo central de `40px`; (b) em `src/ui/icons.rs`, os SVGs misturavam `stroke-width` `1.9`/`2`/`2.2`, `SVG_PALETTE` não definia `stroke="none"` nos `<circle r=".5">` (herdando `stroke-width="1.9"`), `SVG_GRID` usava `6.5×6.5` rotacionado, `SVG_ACTION_SQUARE` era um `square-pen` e `rail.rs` usava `Icon::Crosshair` para alternar o painel direito; (c) 15 tamanhos distintos (vários `.5` e `< 12px`) causavam anti-aliasing borrado no `resvg`/`iced`.
+- **Correção & arquivos:** Padronizados todos os SVGs para `width="24" height="24"` e `stroke-width="2"` + `ContentFit::Contain` + `icon_box` + constantes `SIZE_XS..SIZE_XL` em `src/ui/icons.rs`; `rail.rs` migrado para `stack!` com botão exatamente centralizado em `40px` e `Icon::PanelRight`; eliminados todos os tamanhos `.5` e `< 12px` e centralizados botões *icon-only* em `topbar.rs`, `sidebar.rs`, `chat.rs`, `artifact_pane.rs`, `editor.rs`, `plugins.rs`, `fleet.rs`, `mod.rs` e `pages.rs`.
+- **Prevenção / teste:** Auditoria `Select-String` sem ocorrências `.5` ou `< 12px` em chamadas `icon(...)` e `powershell -ExecutionPolicy Bypass -File scripts/verify.ps1`.
+
 ### 15. Duplicação de resposta do agente, excesso de bordas laranja e corte na `status_bar`
 - **Data / Versão:** `2026-12-29` (pós-`v0.15.0`)
 - **Sintoma:** (a) Na conversa `239` (msg `243`, vista via `tucano_get_messages`), a resposta completa do agente aparecia concatenada duas vezes seguidas; (b) na barra inferior `status_bar`, `"Conta Google"` sofria corte na direita (`Conta Googl`) e aparecia duplicada abaixo do compositor; (c) o bloco `Atenção & Ativos` da sidebar e o card de permissão do chat usavam contorno sólido `p.accent` (laranja forte) em vez da linguagem *Quiet Frame*; (d) `theme_btn` na topbar não compartilhava `height(26)`/`pill_tab` com os demais botões.

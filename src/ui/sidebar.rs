@@ -12,7 +12,7 @@ use crate::theme::{
     bare_input, boxed, chip, fill, icon_btn, row_btn, thin_scroll, worktree_card_btn, Palette,
     MEDIUM, SEMIBOLD,
 };
-use crate::ui::icons::{icon, Icon};
+use crate::ui::icons::{icon, icon_box, Icon, SIZE_SM, SIZE_XS};
 
 pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
     let search_active = app.search_open || !app.search_query.is_empty();
@@ -21,18 +21,19 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
             image(app.logo_handle.clone()).width(20).height(20),
             text("Tucano").size(13).font(SEMIBOLD).color(p.text),
             horizontal_space(),
-            button(icon(Icon::PanelLeft, 14.0, p.muted))
-                .padding([5, 6])
+            button(icon_box(Icon::PanelLeft, SIZE_SM, 26.0, p.muted))
+                .padding(0)
                 .style(icon_btn(p))
                 .on_press(Message::ToggleSidebar),
             nav_icon(Icon::ArrowLeft, app.can_nav_back(), Message::NavBack, p),
             nav_icon(Icon::ArrowRight, app.can_nav_forward(), Message::NavForward, p),
-            button(icon(
+            button(icon_box(
                 Icon::Search,
-                14.0,
+                SIZE_SM,
+                26.0,
                 if search_active { p.text } else { p.muted }
             ))
-            .padding([5, 6])
+            .padding(0)
             .style(icon_btn(p))
             .on_press(Message::ToggleSearch),
         ]
@@ -47,7 +48,7 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
     let mut filter_row = row![
         icon(
             Icon::Search,
-            12.0,
+            SIZE_XS,
             if !app.search_query.is_empty() {
                 p.accent
             } else {
@@ -67,8 +68,8 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
 
     if !app.search_query.is_empty() {
         filter_row = filter_row.push(
-            button(icon(Icon::Close, 11.0, p.muted))
-                .padding([2, 3])
+            button(icon_box(Icon::Close, SIZE_XS, 18.0, p.muted))
+                .padding(0)
                 .style(icon_btn(p))
                 .on_press(Message::ClearSearch),
         );
@@ -92,8 +93,8 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         row![
             text("Projetos").size(11.5).font(MEDIUM).color(p.muted),
             horizontal_space(),
-            button(icon(Icon::Plus, 13.0, p.muted))
-                .padding([4, 5])
+            button(icon_box(Icon::Plus, SIZE_SM, 24.0, p.muted))
+                .padding(0)
                 .style(icon_btn(p))
                 .on_press(Message::AddProjectDialog),
         ]
@@ -129,10 +130,10 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         let proj_row = row![
             button(
                 row![
-                    icon(chevron, 12.0, p.muted),
+                    icon(chevron, SIZE_XS, p.muted),
                     icon(
                         Icon::Folder,
-                        14.0,
+                        SIZE_SM,
                         if is_proj_active { p.text } else { p.muted }
                     ),
                     text(&proj.name)
@@ -147,8 +148,8 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
             .padding([5, 8])
             .style(row_btn(p, false))
             .on_press(Message::ToggleProject(proj.id)),
-            button(icon(Icon::GitBranch, 12.5, p.muted))
-                .padding([5, 5])
+            button(icon_box(Icon::GitBranch, SIZE_XS, 22.0, p.muted))
+                .padding(0)
                 .style(icon_btn(p))
                 .on_press(Message::CreateWorktreeConversation(proj.id, None)),
         ]
@@ -162,7 +163,7 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
             if !external_wts.is_empty() && !filtering {
                 let mut ext_col = column![
                     row![
-                        icon(Icon::GitBranch, 10.5, p.plan_text),
+                        icon(Icon::GitBranch, SIZE_XS, p.plan_text),
                         text(format!("Worktrees externos ({})", external_wts.len()))
                             .size(10.5)
                             .font(MEDIUM)
@@ -241,12 +242,12 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
                                     .size(12)
                                     .style(bare_input(p))
                                     .width(Length::Fill),
-                                button(icon(Icon::Check, 11.5, p.ok))
-                                    .padding([3, 4])
+                                button(icon_box(Icon::Check, SIZE_XS, 20.0, p.ok))
+                                    .padding(0)
                                     .style(icon_btn(p))
                                     .on_press(Message::CommitRenameConversation),
-                                button(icon(Icon::Close, 11.5, p.muted))
-                                    .padding([3, 4])
+                                button(icon_box(Icon::Close, SIZE_XS, 20.0, p.muted))
+                                    .padding(0)
                                     .style(icon_btn(p))
                                     .on_press(Message::CancelRenameConversation),
                             ]
@@ -305,7 +306,7 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
                 }
 
                 if conv.pinned {
-                    label_row = label_row.push(icon(Icon::Pin, 10.5, p.accent));
+                    label_row = label_row.push(icon(Icon::Pin, SIZE_XS, p.accent));
                 }
 
                 label_row = label_row
@@ -344,7 +345,7 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
                     let short_br = br.strip_prefix("tucano/").unwrap_or(br);
                     conv_col = conv_col.push(
                         row![
-                            icon(Icon::GitBranch, 10.0, p.plan_text),
+                            icon(Icon::GitBranch, SIZE_XS, p.plan_text),
                             text(truncate(short_br, 20))
                                 .size(10.0)
                                 .color(p.plan_text),
@@ -370,7 +371,7 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
                     };
                     let confirm_bar = container(
                         row![
-                            icon(Icon::AlertTriangle, 11.0, p.minus),
+                            icon(Icon::AlertTriangle, SIZE_XS, p.minus),
                             text(prompt_label)
                                 .size(10.5)
                                 .font(MEDIUM)
@@ -411,7 +412,7 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
                         row![
                             button(
                                 row![
-                                    icon(Icon::Pin, 10.5, pin_color),
+                                    icon(Icon::Pin, SIZE_XS, pin_color),
                                     text(pin_label)
                                         .size(10.0)
                                         .color(pin_color)
@@ -425,7 +426,7 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
                             .on_press(Message::TogglePinConversation(conv.id)),
                             button(
                                 row![
-                                    icon(Icon::Edit, 10.5, p.muted),
+                                    icon(Icon::Edit, SIZE_XS, p.muted),
                                     text("Renomear")
                                         .size(10.0)
                                         .color(p.muted)
@@ -438,12 +439,12 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
                             .style(icon_btn(p))
                             .on_press(Message::StartRenameConversation(conv.id)),
                             horizontal_space(),
-                            button(icon(Icon::Fork, 11.0, p.muted))
-                                .padding([3, 5])
+                            button(icon_box(Icon::Fork, SIZE_XS, 20.0, p.muted))
+                                .padding(0)
                                 .style(icon_btn(p))
                                 .on_press(Message::ForkConversation),
-                            button(icon(Icon::Trash, 11.0, p.muted))
-                                .padding([3, 5])
+                            button(icon_box(Icon::Trash, SIZE_XS, 20.0, p.muted))
+                                .padding(0)
                                 .style(icon_btn(p))
                                 .on_press(Message::RequestDeleteConversation(conv.id)),
                         ]
@@ -504,7 +505,7 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
                     } else {
                         Icon::Sparkle
                     },
-                    11.5,
+                    SIZE_XS,
                     p.accent
                 ),
                 text(hdr_label).size(11.0).font(SEMIBOLD).color(p.text),
@@ -608,8 +609,8 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
 
 fn nav_icon<'a>(glyph: Icon, enabled: bool, msg: Message, p: Palette) -> Element<'a, Message> {
     let color = if enabled { p.muted } else { p.border };
-    let b = button(icon(glyph, 14.0, color))
-        .padding([5, 5])
+    let b = button(icon_box(glyph, SIZE_SM, 26.0, color))
+        .padding(0)
         .style(icon_btn(p));
     if enabled {
         b.on_press(msg).into()

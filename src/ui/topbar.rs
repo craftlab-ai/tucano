@@ -4,7 +4,7 @@ use iced::{Alignment, Element, Length};
 use crate::model::Page;
 use crate::state::{Message, TucanoApp};
 use crate::theme::{chip, fill, icon_btn, pill_tab, secondary_btn, selector_btn, Palette, ThemeMode, MEDIUM, MONO};
-use crate::ui::icons::{icon, Icon};
+use crate::ui::icons::{icon, icon_box, Icon, SIZE_SM, SIZE_XS};
 
 pub fn center_header<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
     let proj_name = app
@@ -84,8 +84,8 @@ pub fn center_header<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message>
             .style(crate::theme::boxed(p.pill, p.border, 6.0)),
         )
         .push(
-            button(icon(Icon::Plus, 13.0, p.muted))
-                .padding([5, 6])
+            button(icon_box(Icon::Plus, SIZE_SM, 26.0, p.muted))
+                .padding(0)
                 .style(icon_btn(p))
                 .on_press(Message::NewConversation),
         );
@@ -99,7 +99,7 @@ pub fn center_header<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message>
         left = left.push(
             container(
                 row![
-                    icon(Icon::GitBranch, 11.0, p.plan_text),
+                    icon(Icon::GitBranch, SIZE_XS, p.plan_text),
                     text(truncate_tail(short_br, 16))
                         .size(10.5)
                         .font(MONO)
@@ -128,7 +128,7 @@ pub fn center_header<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message>
 
     let fork_btn = button(
         row![
-            icon(Icon::Fork, 13.0, p.muted),
+            icon(Icon::Fork, SIZE_SM, p.muted),
             text("Fork").size(11.5).wrapping(text::Wrapping::None),
         ]
         .spacing(5)
@@ -141,7 +141,7 @@ pub fn center_header<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message>
 
     let fleet_btn = button(
         row![
-            icon(Icon::List, 13.0, if app.fleet_open { p.accent } else { p.muted }),
+            icon(Icon::List, SIZE_SM, if app.fleet_open { p.accent } else { p.muted }),
             text("Frota").size(11.5).wrapping(text::Wrapping::None),
         ]
         .spacing(5)
@@ -154,7 +154,7 @@ pub fn center_header<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message>
 
     let overview_btn = button(
         row![
-            icon(Icon::Overview, 13.5, if app.overview_open { p.text } else { p.muted }),
+            icon(Icon::Overview, SIZE_SM, if app.overview_open { p.text } else { p.muted }),
             text("Visão Geral").size(11.5).wrapping(text::Wrapping::None),
         ]
         .spacing(5)
@@ -167,7 +167,7 @@ pub fn center_header<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message>
 
     let panel_btn = button(
         row![
-            icon(Icon::PanelRight, 13.5, if app.panel_open { p.text } else { p.muted }),
+            icon(Icon::PanelRight, SIZE_SM, if app.panel_open { p.text } else { p.muted }),
             text(if app.panel_open { "Painel" } else { "Abrir painel" })
                 .size(11.5)
                 .wrapping(text::Wrapping::None),
@@ -184,9 +184,10 @@ pub fn center_header<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message>
         ThemeMode::Dark => Icon::Sun,
         ThemeMode::Light => Icon::Moon,
     };
-    let theme_btn = button(icon(theme_icon, 13.5, p.muted))
+    let theme_btn = button(icon_box(theme_icon, SIZE_SM, 26.0, p.muted))
+        .width(26)
         .height(26)
-        .padding([0, 7])
+        .padding(0)
         .style(pill_tab(p, false))
         .on_press(Message::ToggleTheme);
 
@@ -197,7 +198,7 @@ pub fn center_header<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message>
             .push(
                 button(
                     row![
-                        icon(Icon::GitMerge, 12.5, p.text),
+                        icon(Icon::GitMerge, SIZE_SM, p.text),
                         text("Mesclar").size(11.5).wrapping(text::Wrapping::None),
                     ]
                     .spacing(4)
@@ -210,7 +211,7 @@ pub fn center_header<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message>
             .push(
                 button(
                     row![
-                        icon(Icon::Trash, 12.0, p.minus),
+                        icon(Icon::Trash, SIZE_SM, p.minus),
                         text("Limpar")
                             .size(11.5)
                             .color(p.minus)
@@ -268,9 +269,10 @@ pub fn page_header<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         ThemeMode::Dark => Icon::Sun,
         ThemeMode::Light => Icon::Moon,
     };
-    let theme_btn = button(icon(theme_icon, 13.5, p.muted))
+    let theme_btn = button(icon_box(theme_icon, SIZE_SM, 26.0, p.muted))
+        .width(26)
         .height(26)
-        .padding([0, 7])
+        .padding(0)
         .style(pill_tab(p, false))
         .on_press(Message::ToggleTheme);
 
@@ -288,8 +290,10 @@ pub fn page_header<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
 
 fn nav_button<'a>(glyph: Icon, enabled: bool, msg: Message, p: Palette) -> Element<'a, Message> {
     let color = if enabled { p.text_2 } else { p.border };
-    let b = button(icon(glyph, 14.0, color))
-        .padding([5, 6])
+    let b = button(icon_box(glyph, SIZE_SM, 26.0, color))
+        .width(26)
+        .height(26)
+        .padding(0)
         .style(icon_btn(p));
     if enabled {
         b.on_press(msg).into()

@@ -22,7 +22,7 @@ use crate::theme::{
     boxed, chip, code_editor, fill, hairline, icon_btn, row_btn, search_input, secondary_btn,
     selector_btn, shell_card, thin_scroll, Palette, ThemeMode, MEDIUM, MONO,
 };
-use crate::ui::icons::{icon, Icon};
+use crate::ui::icons::{icon, icon_box, Icon, SIZE_SM, SIZE_XS};
 
 pub fn view(app: &TucanoApp) -> Element<'_, Message> {
     let p = Palette::of(app.theme_mode);
@@ -174,9 +174,9 @@ fn quick_open_overlay<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message
         .style(search_input(p));
 
     let hdr = row![
-        icon(Icon::Search, 14.0, p.accent),
+        icon(Icon::Search, SIZE_SM, p.accent),
         input,
-        button(icon(Icon::Close, 13.0, p.muted))
+        button(icon_box(Icon::Close, SIZE_SM, 24.0, p.muted))
             .padding([6, 7])
             .style(icon_btn(p))
             .on_press(Message::CloseQuickOpen),
@@ -220,7 +220,7 @@ fn quick_open_overlay<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message
                 .padding([5, 8])
                 .style(row_btn(p, selected))
                 .on_press(Message::QuickOpenSelect(m.path.clone())),
-                button(icon(Icon::ArrowRight, 11.0, p.muted))
+                button(icon_box(Icon::ArrowRight, SIZE_XS, 20.0, p.muted))
                     .padding([5, 5])
                     .style(icon_btn(p))
                     .on_press(Message::QuickOpenPreviewHighlight(idx)),
@@ -387,7 +387,7 @@ fn status_bar<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
         }
     }
 
-    let refresh_btn = button(icon(Icon::Refresh, 12.0, p.muted))
+    let refresh_btn = button(icon_box(Icon::Refresh, SIZE_XS, 22.0, p.muted))
         .padding([3, 5])
         .style(icon_btn(p))
         .on_press(Message::RefreshAgy);
@@ -441,7 +441,7 @@ fn status_bar<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
                 .style(crate::theme::chip(p.plan_bg, 4.0)),
             );
         }
-        r.push(icon(Icon::User, 12.0, p.ok))
+        r.push(icon(Icon::User, SIZE_XS, p.ok))
             .push(
                 text("Conta Google")
                     .size(11)
@@ -453,7 +453,7 @@ fn status_bar<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
     } else {
         button(
             row![
-                icon(Icon::User, 12.0, p.accent),
+                icon(Icon::User, SIZE_XS, p.accent),
                 text("Entrar com Google")
                     .size(11)
                     .font(MEDIUM)

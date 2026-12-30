@@ -6,7 +6,7 @@ use iced::{Alignment, Color, Element, Length};
 use crate::model::Page;
 use crate::state::{Message, TucanoApp};
 use crate::theme::{chip, fill, icon_btn, Palette};
-use crate::ui::icons::{icon, Icon};
+use crate::ui::icons::{icon_box, Icon, SIZE_MD};
 
 pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
     let attention = app.attention_count();
@@ -44,9 +44,9 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
     .align_x(Alignment::Center);
 
     if app.shows_artifact_pane() {
-        top = top.push(rail_item(Icon::Crosshair, true, Message::TogglePanel, p));
+        top = top.push(rail_item(Icon::PanelRight, true, Message::TogglePanel, p));
     } else if app.page == Page::Conversation {
-        top = top.push(rail_item(Icon::Crosshair, false, Message::TogglePanel, p));
+        top = top.push(rail_item(Icon::PanelRight, false, Message::TogglePanel, p));
     }
 
     let bottom = column![
@@ -81,26 +81,30 @@ fn rail_item<'a>(kind: Icon, active: bool, msg: Message, p: Palette) -> Element<
         Color::TRANSPARENT
     };
 
-    let btn = button(
-        container(icon(kind, 16.0, fg))
-            .width(30)
-            .height(30)
-            .center_x(30)
-            .center_y(30),
-    )
-    .padding(0)
-    .style(icon_btn(p))
-    .on_press(msg);
+    let btn = button(icon_box(kind, SIZE_MD, 30.0, fg))
+        .padding(0)
+        .style(icon_btn(p))
+        .on_press(msg);
 
-    iced::widget::row![
-        container(horizontal_space())
-            .width(2)
-            .height(16)
-            .style(fill(indicator_color)),
-        btn,
+    let indicator = container(horizontal_space())
+        .width(2)
+        .height(16)
+        .style(fill(indicator_color));
+
+    stack![
+        container(btn)
+            .width(Length::Fill)
+            .height(30)
+            .center_x(Length::Fill)
+            .center_y(30),
+        container(indicator)
+            .width(Length::Fill)
+            .height(30)
+            .align_x(iced::alignment::Horizontal::Left)
+            .align_y(Alignment::Center),
     ]
-    .spacing(3)
-    .align_y(Alignment::Center)
+    .width(Length::Fill)
+    .height(Length::Fixed(30.0))
     .into()
 }
 
@@ -133,11 +137,12 @@ fn attention_item<'a>(count: usize, p: Palette) -> Element<'a, Message> {
         base,
         container(dot)
             .width(Length::Fill)
-            .padding([4, 7])
+            .height(30)
+            .padding([4, 9])
             .align_x(iced::alignment::Horizontal::Right)
             .align_y(iced::alignment::Vertical::Top),
     ]
-    .width(Length::Fixed(35.0))
+    .width(Length::Fill)
     .height(Length::Fixed(30.0))
     .into()
 }

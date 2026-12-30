@@ -5,7 +5,7 @@ use crate::state::{FleetBucket, FleetCard, Message, TucanoApp};
 use crate::theme::{
     boxed, chip, fill, hairline, icon_btn, secondary_btn, thin_scroll, Palette, MEDIUM, MONO,
 };
-use crate::ui::icons::{icon, Icon};
+use crate::ui::icons::{icon, icon_box, Icon, SIZE_SM, SIZE_XS};
 
 pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
     let cards = app.fleet_cards();
@@ -26,14 +26,14 @@ pub fn view<'a>(app: &'a TucanoApp, p: Palette) -> Element<'a, Message> {
     }
 
     let hdr = row![
-        icon(Icon::Overview, 15.0, p.accent),
+        icon(Icon::Overview, SIZE_SM, p.accent),
         text("Visão de Frota").size(15).font(MEDIUM).color(p.text),
         container(text(format!("{total}")).size(11).color(p.muted))
             .padding([2, 7])
             .style(chip(p.hover, 4.0)),
         horizontal_space(),
         text("Ctrl+Shift+O").size(11).font(MONO).color(p.muted),
-        button(icon(Icon::Close, 13.0, p.muted))
+        button(icon_box(Icon::Close, SIZE_SM, 24.0, p.muted))
             .padding([6, 7])
             .style(icon_btn(p))
             .on_press(Message::ToggleFleet),
@@ -112,7 +112,7 @@ fn fleet_column<'a>(
 ) -> Element<'a, Message> {
     let count = cards.len();
     let header = row![
-        icon(col_icon, 13.5, accent),
+        icon(col_icon, SIZE_SM, accent),
         text(title).size(12.5).font(MEDIUM).color(p.text),
         horizontal_space(),
         container(text(format!("{count}")).size(10.5).color(p.muted))
@@ -178,7 +178,7 @@ fn fleet_card<'a>(card: FleetCard, accent: iced::Color, p: Palette) -> Element<'
     if let Some(branch) = card.branch {
         body = body.push(
             row![
-                icon(Icon::GitBranch, 11.0, p.muted),
+                icon(Icon::GitBranch, SIZE_XS, p.muted),
                 text(branch).size(10.5).font(MONO).color(p.muted),
             ]
             .spacing(4)
